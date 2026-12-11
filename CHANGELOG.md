@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2 - 2026-12-11
+
+### Fixed
+- **The guard failed open on payloads that start with a UTF-8 byte-order mark.** Windows PowerShell 5.1 adds a BOM to piped input when `$OutputEncoding` is UTF-8, as it is on GitHub's Windows runners. The guard now strips a leading BOM.
+- The `install.ps1` self-check now includes the guard's real exit code when it fails.
+
 ## 1.1.1 - 2026-12-11
 
 ### Fixed

@@ -175,7 +175,7 @@ def evaluate(payload):
 
 
 def main():
-    raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+    raw = sys.stdin.buffer.read().decode("utf-8-sig", errors="replace")
     try:
         payload = json.loads(raw)
     except ValueError:

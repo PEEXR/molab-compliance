@@ -52,7 +52,7 @@ Re-running the same command updates an existing install.
 **Pinned install.** To install a release instead of `main`, use its tag in both the URL and `--ref`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/PEEXR/molab-compliance/v1.1.1/install.sh | bash -s -- --ref v1.1.1
+curl -fsSL https://raw.githubusercontent.com/PEEXR/molab-compliance/v1.1.2/install.sh | bash -s -- --ref v1.1.2
 ```
 
 This pins the downloaded script and skill copies. The Claude Code plugin itself follows the marketplace's default branch.

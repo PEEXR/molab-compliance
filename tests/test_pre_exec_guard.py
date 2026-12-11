@@ -252,6 +252,12 @@ def test_multiedit_secret_blocked(tmp_path):
     assert_blocked(run_guard(payload), "TOS-SECRET")
 
 
+def test_payload_with_utf8_bom_is_still_guarded(tmp_path):
+    payload = json.dumps(write(tmp_path / "run.sh", "echo hi\r\n"))
+    result = subprocess.run([sys.executable, str(GUARD)], input=b"\xef\xbb\xbf" + payload.encode(), capture_output=True)
+    assert_blocked(result, "WIN-CRLF")
+
+
 def test_secret_value_not_echoed_in_reason(tmp_path):
     result = run_guard(write(tmp_path / "cfg.py", f'TOKEN = "{HF}"\n'))
     assert HF.encode() not in result.stderr

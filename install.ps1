@@ -164,9 +164,9 @@ function Install-MolabCompliance {
     Invoke-Native { & $py (Join-Path $scripts 'audit_project.py') $scripts *> $null }
     if ($LASTEXITCODE -ne 0) { throw 'self-check failed: audit_project.py did not run cleanly' }
     Invoke-Native { '{"tool_name":"Bash","tool_input":{"command":"git status"}}' | & $py (Join-Path $scripts 'pre_exec_guard.py') *> $null }
-    if ($LASTEXITCODE -ne 0) { throw 'self-check failed: guard blocked a benign command' }
+    if ($LASTEXITCODE -ne 0) { throw "self-check failed: guard blocked a benign command (exit $LASTEXITCODE)" }
     Invoke-Native { '{"tool_name":"Write","tool_input":{"file_path":"x.sh","content":"a\r\nb"}}' | & $py (Join-Path $scripts 'pre_exec_guard.py') *> $null }
-    if ($LASTEXITCODE -ne 2) { throw 'self-check failed: guard did not block a CRLF shell write' }
+    if ($LASTEXITCODE -ne 2) { throw "self-check failed: guard did not block a CRLF shell write (exit $LASTEXITCODE)" }
     Say 'Self-check passed'
 
     Write-Host ''
