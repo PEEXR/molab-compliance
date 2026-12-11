@@ -162,6 +162,7 @@ function Install-MolabCompliance {
     Say 'Done.'
     if ($pluginOk) { Write-Host "    Claude Code: plugin '$plugin' installed (skill + pre-execution guard). Restart Claude Code to load it." }
     Write-Host "    Audit a project: $py `"$scripts\audit_project.py`" <path> --strict"
+    $global:LASTEXITCODE = 0
 }
 
 Install-MolabCompliance -NoPlugin:$NoPlugin -NoDeps:$NoDeps -NoClaude:$NoClaude -Link:$Link -Target $Target -Ref $Ref

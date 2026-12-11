@@ -63,8 +63,16 @@ def test_install_sh_help(tmp_path):
 @pytest.mark.skipif(os.name != "nt" or PWSH is None, reason="Windows PowerShell installer")
 def test_install_ps1_from_checkout(tmp_path):
     target = tmp_path / "skills"
-    cmd = [PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "install.ps1"), "-NoPlugin", "-NoDeps", "-Target", str(target)]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    script = f"& '{ROOT / 'install.ps1'}' -NoPlugin -NoDeps -Target '{target}'; exit $LASTEXITCODE"
+    result = subprocess.run([PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (target / "molab-compliance" / "SKILL.md").is_file()
     assert "Self-check passed" in result.stdout
+
+
+def test_shell_scripts_are_executable_in_git():
+    if not (ROOT / ".git").exists() or shutil.which("git") is None:
+        pytest.skip("not a git checkout")
+    out = subprocess.run(["git", "ls-files", "-s", "install.sh", "hooks/guard.sh"], cwd=ROOT, capture_output=True, text=True).stdout
+    modes = {line.split()[3]: line.split()[0] for line in out.splitlines()}
+    assert modes == {"install.sh": "100755", "hooks/guard.sh": "100755"}
