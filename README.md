@@ -16,7 +16,7 @@ A Claude Code plugin and portable Agent Skill that keeps agent-written code insi
 curl -fsSL https://raw.githubusercontent.com/PEEXR/molab-compliance/main/install.sh | bash
 ```
 
-**Windows (PowerShell)**
+**Windows (PowerShell 5.1 or 7)**
 
 ```powershell
 irm https://raw.githubusercontent.com/PEEXR/molab-compliance/main/install.ps1 | iex
@@ -52,7 +52,7 @@ Re-running the same command updates an existing install.
 **Pinned install.** To install a release instead of `main`, use its tag in both the URL and `--ref`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/PEEXR/molab-compliance/v1.1.0/install.sh | bash -s -- --ref v1.1.0
+curl -fsSL https://raw.githubusercontent.com/PEEXR/molab-compliance/v1.1.1/install.sh | bash -s -- --ref v1.1.1
 ```
 
 This pins the downloaded script and skill copies. The Claude Code plugin itself follows the marketplace's default branch.

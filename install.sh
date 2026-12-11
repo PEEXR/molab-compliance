@@ -191,7 +191,13 @@ install_plugin() {
     claude plugin update "$PLUGIN@$PLUGIN" >/dev/null 2>&1 || true
     PLUGIN_OK=1
   else
-    warn "plugin install failed; retry with: claude plugin install $PLUGIN --marketplace $REPO"
+    warn "one-step install failed; trying marketplace add + install"
+    claude plugin marketplace add "$source" || true
+    if claude plugin install "$PLUGIN@$PLUGIN"; then
+      PLUGIN_OK=1
+    else
+      warn "plugin install failed; inside Claude Code run: /plugin marketplace add $REPO then /plugin install $PLUGIN@$PLUGIN"
+    fi
   fi
 }
 

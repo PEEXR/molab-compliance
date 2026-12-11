@@ -25,12 +25,18 @@ jobs:
         run: |
           ./install.sh --no-plugin --target "$RUNNER_TEMP/skills"
           test -f "$RUNNER_TEMP/skills/molab-compliance/SKILL.md"
-      - name: install.ps1 from checkout
+      - name: install.ps1 from checkout (PowerShell 7)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           ./install.ps1 -NoPlugin -Target "$env:RUNNER_TEMP/skills"
           if (-not (Test-Path "$env:RUNNER_TEMP/skills/molab-compliance/SKILL.md")) { throw 'skill not installed' }
+      - name: install.ps1 from checkout (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          ./install.ps1 -NoPlugin -Target "$env:RUNNER_TEMP/skills51"
+          if (-not (Test-Path "$env:RUNNER_TEMP/skills51/molab-compliance/SKILL.md")) { throw 'skill not installed' }
 
   deps-linux:
     runs-on: ubuntu-latest
@@ -68,9 +74,15 @@ jobs:
           curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.sh" | bash -s -- --no-plugin
           test -f "$HOME/.agents/skills/molab-compliance/SKILL.md"
           test -f "$HOME/.molab-compliance/hooks/guard.sh"
-      - name: irm | iex
+      - name: irm | iex (PowerShell 7)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           & ([scriptblock]::Create((irm "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.ps1"))) -NoPlugin
+          if (-not (Test-Path "$HOME/.agents/skills/molab-compliance/SKILL.md")) { throw 'skill not installed' }
+      - name: irm | iex (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          irm "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.ps1" | iex
           if (-not (Test-Path "$HOME/.agents/skills/molab-compliance/SKILL.md")) { throw 'skill not installed' }

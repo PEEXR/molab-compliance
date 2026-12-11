@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.1 - 2026-12-11
+
+### Fixed
+- **`install.ps1` failed under Windows PowerShell 5.1**, the default `powershell.exe` on Windows 10/11. 5.1 turns a program's stderr output into a terminating error when `$ErrorActionPreference` is `Stop`, so the self-check aborted with a red `NativeCommandError` after the plugin was already installed. Python detection (Store stubs) and winget could hit the same problem. External programs now run with stop-on-error temporarily off; PowerShell's own commands still stop on errors.
+- **Both installers fall back** to `claude plugin marketplace add` + `claude plugin install` when one-step `install --marketplace` isn't available in an older Claude Code.
+
+### CI
+- The installers now also run under Windows PowerShell 5.1, both from a checkout and as `irm | iex`. The local test suite runs the PowerShell installer under both `pwsh` and `powershell`.
+
 ## 1.1.0 - 2026-12-11
 
 ### Changed

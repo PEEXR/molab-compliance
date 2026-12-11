@@ -19,6 +19,11 @@ function Install-MolabCompliance {
     $installHome = if ($env:MOLAB_COMPLIANCE_HOME) { $env:MOLAB_COMPLIANCE_HOME } else { Join-Path $HOME '.molab-compliance' }
 
     function Say([string]$m) { Write-Host "==> $m" }
+    function Invoke-Native([scriptblock]$Block) {
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { & $Block } finally { $ErrorActionPreference = $previous }
+    }
     function Test-Command([string]$n) { [bool](Get-Command $n -ErrorAction SilentlyContinue) }
     function Update-SessionPath {
         $env:Path = @(
@@ -30,7 +35,7 @@ function Install-MolabCompliance {
     function Find-Python {
         foreach ($c in @('py', 'python3', 'python')) {
             if (Test-Command $c) {
-                & $c -c 'import sys; sys.exit(sys.version_info < (3, 10))' *> $null
+                Invoke-Native { & $c -c 'import sys; sys.exit(sys.version_info < (3, 10))' *> $null }
                 if ($LASTEXITCODE -eq 0) { return $c }
             }
         }
@@ -48,12 +53,12 @@ function Install-MolabCompliance {
             Say "winget install $wingetId"
             $wingetArgs = @('install', '-e', '--id', $wingetId, '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
             if ($wingetId -like 'Python.*') { $wingetArgs += @('--scope', 'user') }
-            & winget @wingetArgs
+            Invoke-Native { & winget @wingetArgs }
             if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) { throw "winget failed to install $wingetId (exit $LASTEXITCODE)" }
         }
         elseif (Test-Command scoop) {
             Say "scoop install $scoopName"
-            & scoop install $scoopName
+            Invoke-Native { & scoop install $scoopName }
         }
         else {
             throw "winget or scoop is required to install $wingetId automatically; install it manually and re-run"
@@ -115,12 +120,18 @@ function Install-MolabCompliance {
         if (Test-Command claude) {
             $source = if ($localCheckout) { $srcRoot } else { $repo }
             Say "Installing Claude Code plugin from $source"
-            & claude plugin install $plugin --marketplace $source -y
+            Invoke-Native { & claude plugin install $plugin --marketplace $source -y }
             if ($LASTEXITCODE -eq 0) {
-                & claude plugin update "$plugin@$plugin" *> $null
+                Invoke-Native { & claude plugin update "$plugin@$plugin" *> $null }
                 $pluginOk = $true
             }
-            else { Write-Warning "plugin install failed; retry with: claude plugin install $plugin --marketplace $repo" }
+            else {
+                Write-Warning 'one-step install failed; trying marketplace add + install'
+                Invoke-Native { & claude plugin marketplace add $source }
+                Invoke-Native { & claude plugin install "$plugin@$plugin" }
+                if ($LASTEXITCODE -eq 0) { $pluginOk = $true }
+                else { Write-Warning "plugin install failed; inside Claude Code run: /plugin marketplace add $repo then /plugin install $plugin@$plugin" }
+            }
         }
         else { Write-Warning 'Claude Code CLI not found; skipping the plugin (install Claude Code, then re-run)' }
     }
@@ -150,11 +161,11 @@ function Install-MolabCompliance {
     }
 
     $scripts = Join-Path $skillSrc 'scripts'
-    & $py (Join-Path $scripts 'audit_project.py') $scripts *> $null
+    Invoke-Native { & $py (Join-Path $scripts 'audit_project.py') $scripts *> $null }
     if ($LASTEXITCODE -ne 0) { throw 'self-check failed: audit_project.py did not run cleanly' }
-    '{"tool_name":"Bash","tool_input":{"command":"git status"}}' | & $py (Join-Path $scripts 'pre_exec_guard.py') *> $null
+    Invoke-Native { '{"tool_name":"Bash","tool_input":{"command":"git status"}}' | & $py (Join-Path $scripts 'pre_exec_guard.py') *> $null }
     if ($LASTEXITCODE -ne 0) { throw 'self-check failed: guard blocked a benign command' }
-    '{"tool_name":"Write","tool_input":{"file_path":"x.sh","content":"a\r\nb"}}' | & $py (Join-Path $scripts 'pre_exec_guard.py') *> $null
+    Invoke-Native { '{"tool_name":"Write","tool_input":{"file_path":"x.sh","content":"a\r\nb"}}' | & $py (Join-Path $scripts 'pre_exec_guard.py') *> $null }
     if ($LASTEXITCODE -ne 2) { throw 'self-check failed: guard did not block a CRLF shell write' }
     Say 'Self-check passed'
 

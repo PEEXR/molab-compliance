@@ -18,7 +18,7 @@ def find_bash():
 
 
 BASH = find_bash()
-PWSH = shutil.which("pwsh") or shutil.which("powershell")
+POWERSHELLS = [exe for exe in (shutil.which("pwsh"), shutil.which("powershell")) if exe] if os.name == "nt" else []
 
 
 def run_sh(*args, home):
@@ -60,11 +60,12 @@ def test_install_sh_help(tmp_path):
     assert "--no-deps" in result.stdout
 
 
-@pytest.mark.skipif(os.name != "nt" or PWSH is None, reason="Windows PowerShell installer")
-def test_install_ps1_from_checkout(tmp_path):
+@pytest.mark.skipif(not POWERSHELLS, reason="Windows PowerShell installer")
+@pytest.mark.parametrize("shell", POWERSHELLS or ["none"], ids=lambda p: Path(p).stem)
+def test_install_ps1_from_checkout(tmp_path, shell):
     target = tmp_path / "skills"
-    script = f"& '{ROOT / 'install.ps1'}' -NoPlugin -NoDeps -Target '{target}'; exit $LASTEXITCODE"
-    result = subprocess.run([PWSH, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, text=True)
+    script = f"$ErrorActionPreference = 'Stop'; & '{ROOT / 'install.ps1'}' -NoPlugin -NoDeps -Target '{target}'; exit $LASTEXITCODE"
+    result = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (target / "molab-compliance" / "SKILL.md").is_file()
     assert "Self-check passed" in result.stdout
