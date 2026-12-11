@@ -1,0 +1,149 @@
+# molab-compliance
+
+[![ci](https://github.com/PEEXR/molab-compliance/actions/workflows/ci.yml/badge.svg)](https://github.com/PEEXR/molab-compliance/actions/workflows/ci.yml)
+
+A Claude Code plugin and portable Agent Skill that keeps agent-written code inside marimo **molab**'s Terms of Service and away from the operational traps that kill long-running jobs.
+
+- **Guard:** a `PreToolUse` hook. It blocks bannable or kernel-killing tool calls (tunnels, `nohup`, kernel restarts, `pkill -f`, CRLF shell scripts, hardcoded tokens) *before* they run.
+- **Auditor:** a deterministic scanner for existing repos. It covers 15 rules across TOS, kernel safety, Windows transport and resumability.
+- **Skill:** hard rules, pre-flight and audit workflows, and references for the molab TOS and gotchas. It works in Claude Code, Antigravity, OpenCode and Hermes Agent.
+
+## Install (one command)
+
+**macOS / Linux / WSL / Git Bash**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PEEXR/molab-compliance/main/install.sh | bash
+```
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/PEEXR/molab-compliance/main/install.ps1 | iex
+```
+
+Then restart Claude Code.
+
+### What the installer does
+
+1. **Checks dependencies and installs what's missing.**
+   - It needs **Python 3.10+**. The scripts use only the standard library, so there are no pip packages.
+   - On Windows it also needs **Git for Windows** for the hook's bash and for git.
+   - If the plugin will be fetched from GitHub, it needs **git**.
+   - It installs anything missing with the platform's package manager:
+
+   | Platform | Package manager |
+   | --- | --- |
+   | macOS | Homebrew |
+   | Debian / Ubuntu | apt |
+   | Fedora / RHEL | dnf, yum |
+   | Arch | pacman |
+   | openSUSE | zypper |
+   | Alpine | apk |
+   | Windows | winget, scoop |
+
+   It uses `sudo` only when it isn't already root.
+2. **Installs the Claude Code plugin** (skill + guard hooks) with `claude plugin install molab-compliance --marketplace PEEXR/molab-compliance`, if the `claude` CLI is on your PATH.
+3. **Copies the skill** to `~/.agents/skills/molab-compliance` for other agent harnesses. It also copies to `~/.claude/skills` if the plugin wasn't installed.
+4. **Runs a self-check.** The auditor must run cleanly, the guard must allow a benign command, and the guard must block a CRLF shell-script write.
+
+Re-running the same command updates an existing install.
+
+### Options
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PEEXR/molab-compliance/main/install.sh | bash -s -- --no-plugin --target ~/.config/opencode/skills
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/PEEXR/molab-compliance/main/install.ps1))) -NoPlugin -Target C:\path\to\skills
+```
+
+| bash | PowerShell | Effect |
+| --- | --- | --- |
+| `--no-plugin` | `-NoPlugin` | skip the Claude Code plugin, only copy the skill |
+| `--no-deps` | `-NoDeps` | report missing dependencies instead of installing them |
+| `--no-claude` | `-NoClaude` | never copy the skill into `~/.claude/skills` |
+| `--link` | `-Link` | symlink (bash) or directory-junction (PowerShell) instead of copying |
+| `--target DIR` | `-Target DIR` | install the skill into DIR instead of the defaults (repeatable) |
+| `--ref REF` | `-Ref REF` | install a branch, tag or commit instead of `main` |
+
+Downloads land in `~/.molab-compliance` (override with `MOLAB_COMPLIANCE_HOME`).
+
+### Other ways to install
+
+- **Claude Code only, Python already installed:**
+  `claude plugin install molab-compliance --marketplace PEEXR/molab-compliance`
+- **Inside Claude Code:**
+  `/plugin marketplace add PEEXR/molab-compliance`, then `/plugin install molab-compliance@molab-compliance`
+- **Inspect before running:**
+  download `install.sh` / `install.ps1`, read it, then run it. Run from a clone, the installer uses the clone and downloads nothing.
+
+### Uninstall
+
+```bash
+claude plugin uninstall molab-compliance@molab-compliance
+rm -rf ~/.agents/skills/molab-compliance ~/.claude/skills/molab-compliance ~/.molab-compliance
+```
+
+## Guard
+
+Runs before every `Bash`, `PowerShell`, `Write`, `Edit` and `MultiEdit` call. It exits 2 with the reason on stderr, and Claude sees the reason and has to change approach.
+
+| Tool | Blocks |
+| --- | --- |
+| `Bash`, `PowerShell` | ngrok, cloudflared, localtunnel, or `ssh -R` at command position; `nohup`, `crontab`, `setsid`, `disown`; `/api/kernel/restart_session` and `/api/kernel/interrupt`; `pkill -f`; `/marimo/` paths without `MSYS_NO_PATHCONV=1`; `hf_`/`sk-` secrets in `execute-code` or `marimo pair execute` calls |
+| `Write`, `Edit`, `MultiEdit` | CRLF in `.sh`/`.bash`; hardcoded secrets in `.py`/`.sh`/`.bash`; tunnel, alternative-UI, detach or keep-alive patterns in marimo notebooks |
+
+Words that only appear as arguments are allowed (for example `grep -rn ngrok src/`). So is a malformed hook payload. The hook launcher (`hooks/guard.sh`) picks the first interpreter that is really Python 3.10+, skipping the Windows Store stubs.
+
+## Auditor
+
+```bash
+python ~/.molab-compliance/skills/molab-compliance/scripts/audit_project.py <path> [--json] [--strict] [--exclude GLOB]... [--allow-tos-suppress]
+```
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | clean, or only MEDIUM findings without `--strict` |
+| 1 | HIGH findings, or MEDIUM with `--strict` |
+| 2 | CRITICAL findings |
+
+| Rule | Severity | Detects |
+| --- | --- | --- |
+| `TOS-TUNNEL` | CRITICAL | ngrok, cloudflared, localtunnel, bore.pub, serveo, `ssh ... -R/-L/-D` |
+| `TOS-DETACH` | CRITICAL | `start_new_session=True`, nohup, setsid, disown, cron/crontab, `daemon=True` in non-notebook Python |
+| `TOS-ALT-UI` | CRITICAL | gradio, streamlit, comfyui, tensorboard, `uvicorn.run`, Flask `app.run(`, `http.server` |
+| `TOS-SECRET` | CRITICAL | `hf_...`, `sk-...`, `MARIMO_TOKEN = "..."` literals (redacted in output) |
+| `TOS-KEEPALIVE` | CRITICAL | unbounded loops that sleep and hit `/api/kernel` or execute cells |
+| `KERNEL-RUNCELL` | HIGH | `ctx.run_cell(` |
+| `KERNEL-RESTART` | HIGH | `/api/kernel/restart_session`, `/api/kernel/interrupt` |
+| `WIN-CRLF` | HIGH | CRLF in `.sh`/`.bash` or in files mentioning marimo/molab |
+| `WIN-PATHCONV` | HIGH | `/marimo/` in shell commands without `MSYS_NO_PATHCONV=1` |
+| `WIN-NONASCII` | HIGH | non-ASCII in `.sh`/`.bash` or `execute-code*` files |
+| `PROC-PKILL-SELF` | HIGH | `pkill -f` in shell or Python |
+| `HF-SNAPSHOT` | HIGH | `snapshot_download(` |
+| `PATH-RELATIVE` | MEDIUM | `open("relative/path")` in `run_*.py`, `*_run.py`, `*runner*.py`, `stage*.py`, `*_stage.py` |
+| `GIT-UNPINNED` | MEDIUM | `git clone` with no later `checkout <sha>` / `reset --hard <sha>` |
+| `RESUME-NO-BANK` | MEDIUM | `run_*.py` / `*_run.py` with no HfApi, create_commit, upload_*, s3, gcs, fsspec or rsync |
+
+Scans `.py .sh .bash .json .yml .yaml .toml` and skips `.git node_modules .venv __pycache__ dist build`. To suppress a false positive, put `# molab-ok: RULE_ID` on the same line. `TOS-*` rules ignore suppressions unless you pass `--allow-tos-suppress`.
+
+## Policy sources
+
+The skill's `references/tos-rules.md` follows the official pages and marks what is verbatim and what is derived:
+
+- [molab restrictions on use](https://marimo.io/pages/molab/restrictions) (updated 2026-12-04)
+- [Storage on molab](https://marimo.io/pages/molab/storage) (updated 2026-08-26)
+
+This project is not affiliated with marimo. When in doubt, the official pages win.
+
+## Development
+
+```bash
+python -m pytest -v
+python skills/molab-compliance/scripts/audit_project.py . --exclude tests --strict
+claude plugin validate .
+```
+
+CI runs on Ubuntu, macOS and Windows. It runs the tests, a strict self-audit, both installers, the published one-liners, and dependency installation in bare Debian, Ubuntu, Fedora and Arch containers. The scanner's regexes write keywords as one-character classes (e.g. `ngro[k]`) so its own source audits clean.

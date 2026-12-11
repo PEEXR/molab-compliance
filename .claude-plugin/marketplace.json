@@ -1,0 +1,14 @@
+{
+  "name": "molab-compliance",
+  "owner": {
+    "name": "PEEXR"
+  },
+  "plugins": [
+    {
+      "name": "molab-compliance",
+      "source": "./",
+      "description": "Enforces molab TOS compliance, prevents kernel-killing calls, and audits repos for molab/Windows gotchas.",
+      "version": "1.0.0"
+    }
+  ]
+}

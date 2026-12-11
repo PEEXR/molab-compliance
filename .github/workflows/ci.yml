@@ -1,0 +1,76 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest
+      - run: python -m pytest -v
+      - run: python skills/molab-compliance/scripts/audit_project.py . --exclude tests --strict
+      - name: install.sh from checkout
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          ./install.sh --no-plugin --target "$RUNNER_TEMP/skills"
+          test -f "$RUNNER_TEMP/skills/molab-compliance/SKILL.md"
+      - name: install.ps1 from checkout
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./install.ps1 -NoPlugin -Target "$env:RUNNER_TEMP/skills"
+          if (-not (Test-Path "$env:RUNNER_TEMP/skills/molab-compliance/SKILL.md")) { throw 'skill not installed' }
+
+  deps-linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:bookworm-slim", "ubuntu:24.04", "fedora:latest", "archlinux:latest"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: installer installs Python into a bare container
+        run: |
+          docker run --rm -v "$PWD:/src:ro" "${{ matrix.image }}" bash -c '
+            set -e
+            command -v python3 || echo "python3 absent before install"
+            bash /src/install.sh --no-plugin --target /tmp/skills
+            python3 --version
+            test -f /tmp/skills/molab-compliance/SKILL.md
+          '
+
+  one-liner:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      MOLAB_COMPLIANCE_REPO: ${{ github.repository }}
+      MOLAB_COMPLIANCE_REF: ${{ github.sha }}
+    steps:
+      - name: curl | bash
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.sh" | bash -s -- --no-plugin
+          test -f "$HOME/.agents/skills/molab-compliance/SKILL.md"
+          test -f "$HOME/.molab-compliance/hooks/guard.sh"
+      - name: irm | iex
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & ([scriptblock]::Create((irm "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.ps1"))) -NoPlugin
+          if (-not (Test-Path "$HOME/.agents/skills/molab-compliance/SKILL.md")) { throw 'skill not installed' }
