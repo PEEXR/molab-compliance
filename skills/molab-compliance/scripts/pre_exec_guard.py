@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -8,11 +9,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audit_project import (
     CODE_EXTS,
     KERNEL_RESTART_RE,
+    NOTEBOOK_RE,
     PATHCONV_FIX,
     PATHCONV_RE,
     SECRET_PATTERNS,
     SHELL_EXTS,
+    SKIP_DIRS,
     TUNNEL_WORDS,
+    SshForward,
     is_notebook,
     scan_source,
 )
@@ -20,28 +24,110 @@ from audit_project import (
 CMD = r"(?:^|[;&|`(]|\$\()\s*(?:(?:sudo|exec|env|npx|command|nice|time|nohu[p]|setsi[d])\s+|\w+=\S*\s+)*"
 SCRATCHPAD_RE = re.compile(r"marimo\s+pair\s+execute|execute-code")
 NOTEBOOK_TOS_RULES = {"TOS-TUNNEL", "TOS-ALT-UI", "TOS-DETACH", "TOS-KEEPALIVE"}
+CONTEXT_COMMAND_RE = re.compile(r"\bmolab\b|\bmarimo\b|execute-code|MARIMO_TOKEN|/api/kernel", re.I)
+MANIFEST_NAMES = {"pyproject.toml", "setup.cfg", "setup.py", "environment.yml", "environment.yaml", "uv.lock", "Pipfile"}
+MARIMO_DEP_RE = re.compile(r"\bmarimo\b")
+MARKER = ".molab"
+ENFORCE_ENV = "MOLAB_COMPLIANCE_ENFORCE"
+MAX_ASCENT = 8
+MAX_PROBE_FILES = 200
+PROBE_BYTES = 16384
+MANIFEST_BYTES = 262144
 
 
 def _cmd(body):
     return re.compile(CMD + body, re.M)
 
 
-BASH_RULES = (
+SCOPED_SHELL_RULES = (
     ("TOS-TUNNEL", _cmd(r"(?:%s)\b" % "|".join(TUNNEL_WORDS)), "Tunnels expose molab compute to outside traffic and are bannable."),
-    ("TOS-TUNNEL", _cmd(r"ssh\s[^;&|\n]*(?<!\S)-[A-Za-z]*R"), "Reverse SSH forwarding exposes compute and is bannable."),
+    ("TOS-TUNNEL", SshForward("R", _cmd(r"ssh(?=\s)")), "Reverse SSH forwarding exposes compute and is bannable."),
     ("TOS-DETACH", _cmd(r"(?:nohu[p]|cronta[b]|setsi[d]|diso[w]n)\b"), "Detached or scheduled processes violate the foreground-only rule."),
-    ("KERNEL-RESTART", KERNEL_RESTART_RE, "Never restart or interrupt a molab kernel yourself; ask the user to do it."),
     ("PROC-PKILL-SELF", _cmd(r"pkill\s+(?:-\S+\s+)*-[A-Za-z]*f\b"), "Pattern kill (pkill with -f) can kill its own shell; kill exact PIDs instead."),
 )
 
 
 def check_shell(command):
-    reasons = [(rule, message) for rule, pattern, message in BASH_RULES if pattern.search(command)]
+    always = []
+    if KERNEL_RESTART_RE.search(command):
+        always.append(("KERNEL-RESTART", "Never restart or interrupt a molab kernel yourself; ask the user to do it."))
     if PATHCONV_RE.search(command) and PATHCONV_FIX not in command:
-        reasons.append(("WIN-PATHCONV", "Git Bash will rewrite the marimo container path; prefix with MSYS_NO_PATHCONV=1."))
+        always.append(("WIN-PATHCONV", "Git Bash will rewrite the marimo container path; prefix with MSYS_NO_PATHCONV=1."))
     if SCRATCHPAD_RE.search(command) and any(p.search(command) for p in SECRET_PATTERNS):
-        reasons.append(("TOS-SECRET", "Inline secret in a scratchpad call; load it from molab Secrets (.env) or os.environ."))
-    return reasons
+        always.append(("TOS-SECRET", "Inline secret in a scratchpad call; load it from molab Secrets (.env) or os.environ."))
+    scoped = [(rule, message) for rule, pattern, message in SCOPED_SHELL_RULES if pattern.search(command)]
+    return always, scoped
+
+
+def _head(path, limit):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(limit).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _scandir(directory):
+    try:
+        return sorted(os.scandir(directory), key=lambda e: e.name)
+    except OSError:
+        return []
+
+
+def _marimo_manifest(directory):
+    for entry in _scandir(directory):
+        name = entry.name
+        is_manifest = name in MANIFEST_NAMES or (name.startswith("requirements") and name.endswith(".txt"))
+        if is_manifest and entry.is_file() and MARIMO_DEP_RE.search(_head(entry.path, MANIFEST_BYTES)):
+            return entry.path
+    return None
+
+
+def _marimo_notebook(root):
+    dirs = [root] + [
+        Path(e.path) for e in _scandir(root) if e.is_dir() and e.name not in SKIP_DIRS and not e.name.startswith(".")
+    ]
+    probed = 0
+    for directory in dirs:
+        for entry in _scandir(directory):
+            if not (entry.name.endswith(".py") and entry.is_file()):
+                continue
+            probed += 1
+            if probed > MAX_PROBE_FILES:
+                return None
+            if NOTEBOOK_RE.search(_head(entry.path, PROBE_BYTES)):
+                return os.path.relpath(entry.path, root)
+    return None
+
+
+def workspace_signal(start):
+    try:
+        start = Path(start).resolve()
+    except (OSError, ValueError):
+        return None
+    home = Path.home()
+    root = start
+    for directory in [start, *start.parents][:MAX_ASCENT]:
+        if (directory / MARKER).exists():
+            return f"{directory / MARKER} marker"
+        manifest = _marimo_manifest(directory)
+        if manifest:
+            return f"marimo dependency in {manifest}"
+        if (directory / ".git").exists():
+            root = directory
+            break
+        if directory == home:
+            break
+    notebook = _marimo_notebook(root)
+    return f"marimo notebook {notebook} in {root}" if notebook else None
+
+
+def molab_context(payload, command):
+    if os.environ.get(ENFORCE_ENV, "").strip().lower() == "always":
+        return f"{ENFORCE_ENV}=always"
+    if CONTEXT_COMMAND_RE.search(command):
+        return "the command references molab/marimo"
+    return workspace_signal(str(payload.get("cwd") or os.getcwd()))
 
 
 def _new_text(tool_name, tool_input):
@@ -52,10 +138,7 @@ def _new_text(tool_name, tool_input):
 
 
 def _existing_notebook(path):
-    try:
-        return is_notebook(Path(path).read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return False
+    return bool(path) and is_notebook(_head(path, MANIFEST_BYTES))
 
 
 def _describe(findings):
@@ -76,6 +159,21 @@ def check_write(tool_name, tool_input):
     return reasons
 
 
+def evaluate(payload):
+    tool = str(payload.get("tool_name") or "")
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    if tool in ("Bash", "PowerShell"):
+        command = str(tool_input.get("command") or "")
+        reasons, scoped = check_shell(command)
+        context = molab_context(payload, command) if scoped else None
+        if context:
+            reasons += scoped
+        return tool, reasons, context
+    if tool in ("Write", "Edit", "MultiEdit"):
+        return tool, check_write(tool, tool_input), None
+    return tool, [], None
+
+
 def main():
     raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
     try:
@@ -84,18 +182,13 @@ def main():
         return 0
     if not isinstance(payload, dict):
         return 0
-    tool = str(payload.get("tool_name") or "")
-    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    if tool in ("Bash", "PowerShell"):
-        reasons = check_shell(str(tool_input.get("command") or ""))
-    elif tool in ("Write", "Edit", "MultiEdit"):
-        reasons = check_write(tool, tool_input)
-    else:
-        return 0
+    tool, reasons, context = evaluate(payload)
     if not reasons:
         return 0
     lines = [f"molab-compliance blocked this {tool} call:"]
     lines += [f"- [{rule}] {message}" for rule, message in reasons]
+    if context:
+        lines.append(f"molab rules apply here because: {context}.")
     lines.append("Fix the underlying issue (see the molab-compliance skill references); do not work around this guard.")
     sys.stderr.buffer.write(("\n".join(lines) + "\n").encode("ascii", "replace"))
     sys.stderr.flush()

@@ -75,13 +75,20 @@ A false positive can be suppressed on its own line with `# molab-ok: RULE_ID`. `
 ## Pre-execution guard (Claude Code plugin)
 
 When installed as a plugin, `scripts/pre_exec_guard.py` runs before each `Bash`, `PowerShell`, `Write`, `Edit` and `MultiEdit` call. It blocks (exit 2) on:
-- tunnels, `nohup`/`crontab`, kernel restart/interrupt calls, and `pkill -f`
-- `/marimo/` paths without `MSYS_NO_PATHCONV=1`
-- secrets in scratchpad calls
-- CRLF written to shell scripts and hardcoded secrets in code
-- TOS patterns written into marimo notebooks
+- **everywhere:**
+  - kernel restart/interrupt calls
+  - `/marimo/` paths without `MSYS_NO_PATHCONV=1`
+  - secrets in scratchpad calls
+  - CRLF written to shell scripts
+  - hardcoded secrets in code
+  - TOS patterns written into marimo notebooks
+- **only in molab projects:** tunnels, `ssh -R`, `nohup`/`crontab`/`setsid`/`disown`, and `pkill -f`. A project counts as molab if any of these holds:
+  - the command mentions molab/marimo
+  - the project or a parent folder has a `.molab` marker file or a manifest that depends on marimo
+  - there's a marimo notebook in the repo root or one level down
+  - `MOLAB_COMPLIANCE_ENFORCE=always` is set
 
-When it blocks, read the reason and change the approach.
+When it blocks, read the reason and change the approach. If a molab project isn't detected, suggest the user add an empty `.molab` file at its root.
 
 ## References
 

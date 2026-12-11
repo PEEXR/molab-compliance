@@ -49,6 +49,14 @@ Then restart Claude Code.
 
 Re-running the same command updates an existing install.
 
+**Pinned install.** To install a release instead of `main`, use its tag in both the URL and `--ref`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PEEXR/molab-compliance/v1.1.0/install.sh | bash -s -- --ref v1.1.0
+```
+
+This pins the downloaded script and skill copies. The Claude Code plugin itself follows the marketplace's default branch.
+
 ### Options
 
 ```bash
@@ -90,12 +98,25 @@ rm -rf ~/.agents/skills/molab-compliance ~/.claude/skills/molab-compliance ~/.mo
 
 Runs before every `Bash`, `PowerShell`, `Write`, `Edit` and `MultiEdit` call. It exits 2 with the reason on stderr, and Claude sees the reason and has to change approach.
 
-| Tool | Blocks |
-| --- | --- |
-| `Bash`, `PowerShell` | ngrok, cloudflared, localtunnel, or `ssh -R` at command position; `nohup`, `crontab`, `setsid`, `disown`; `/api/kernel/restart_session` and `/api/kernel/interrupt`; `pkill -f`; `/marimo/` paths without `MSYS_NO_PATHCONV=1`; `hf_`/`sk-` secrets in `execute-code` or `marimo pair execute` calls |
-| `Write`, `Edit`, `MultiEdit` | CRLF in `.sh`/`.bash`; hardcoded secrets in `.py`/`.sh`/`.bash`; tunnel, alternative-UI, detach or keep-alive patterns in marimo notebooks |
+| Applies | Tool | Blocks |
+| --- | --- | --- |
+| everywhere | `Bash`, `PowerShell` | `/api/kernel/restart_session` and `/api/kernel/interrupt`; `/marimo/` paths without `MSYS_NO_PATHCONV=1`; `hf_`/`sk-` secrets in `execute-code` or `marimo pair execute` calls |
+| everywhere | `Write`, `Edit`, `MultiEdit` | CRLF in `.sh`/`.bash`; hardcoded secrets in `.py`/`.sh`/`.bash`; tunnel, alternative-UI, detach or keep-alive patterns written into marimo notebooks |
+| molab projects only | `Bash`, `PowerShell` | ngrok, cloudflared, localtunnel, or `ssh -R` at command position; `nohup`, `crontab`, `setsid`, `disown`; `pkill -f` |
 
-Words that only appear as arguments are allowed (for example `grep -rn ngrok src/`). So is a malformed hook payload. The hook launcher (`hooks/guard.sh`) picks the first interpreter that is really Python 3.10+, skipping the Windows Store stubs.
+Rules marked "molab projects only" apply when any of these holds. Otherwise those commands pass, so your web apps, bots and servers are left alone.
+
+| Signal | Example |
+| --- | --- |
+| The command mentions molab or marimo | `nohup marimo run nb.py`, `execute-code.sh`, `MARIMO_TOKEN`, `/api/kernel` |
+| A `.molab` marker file in the working directory or any parent | `touch .molab` at the repo root |
+| A manifest in the working directory or any parent depends on marimo | `pyproject.toml`, `requirements*.txt`, `setup.cfg`, `setup.py`, `environment.yml`, `uv.lock`, `Pipfile` |
+| A marimo notebook in the repo root or one directory down | `notebooks/pilot.py` containing `marimo.App(` |
+| An environment override | `MOLAB_COMPLIANCE_ENFORCE=always` (e.g. in Claude Code `settings.json` `env`) |
+
+The project scan runs only after a molab-only rule has matched, so ordinary commands cost nothing extra. When a block happens, the message says which signal applied.
+
+Words that only appear as arguments are allowed (for example `grep -rn ngrok src/`). So are SSH options after the remote host (`ssh host "ls -lR"`) and a malformed hook payload. The hook launcher (`hooks/guard.sh`) picks the first interpreter that is really Python 3.10+, skipping the Windows Store stubs.
 
 ## Auditor
 
@@ -111,23 +132,23 @@ python ~/.molab-compliance/skills/molab-compliance/scripts/audit_project.py <pat
 
 | Rule | Severity | Detects |
 | --- | --- | --- |
-| `TOS-TUNNEL` | CRITICAL | ngrok, cloudflared, localtunnel, bore.pub, serveo, `ssh ... -R/-L/-D` |
+| `TOS-TUNNEL` | CRITICAL | ngrok, cloudflared, localtunnel, bore.pub, serveo, `ssh` with `-R`/`-L`/`-D` among its options (not in the remote command) |
 | `TOS-DETACH` | CRITICAL | `start_new_session=True`, nohup, setsid, disown, cron/crontab, `daemon=True` in non-notebook Python |
-| `TOS-ALT-UI` | CRITICAL | gradio, streamlit, comfyui, tensorboard, `uvicorn.run`, Flask `app.run(`, `http.server` |
+| `TOS-ALT-UI` | CRITICAL | gradio, streamlit, comfyui, TensorBoard *servers* (`tensorboard --logdir`, `tensorboard.program`, `%tensorboard`; `SummaryWriter` logging is fine), `uvicorn.run`, Flask `app.run(`, `http.server` |
 | `TOS-SECRET` | CRITICAL | `hf_...`, `sk-...`, `MARIMO_TOKEN = "..."` literals (redacted in output) |
 | `TOS-KEEPALIVE` | CRITICAL | unbounded loops that sleep and hit `/api/kernel` or execute cells |
 | `KERNEL-RUNCELL` | HIGH | `ctx.run_cell(` |
 | `KERNEL-RESTART` | HIGH | `/api/kernel/restart_session`, `/api/kernel/interrupt` |
-| `WIN-CRLF` | HIGH | CRLF in `.sh`/`.bash` or in files mentioning marimo/molab |
+| `WIN-CRLF` | HIGH | CRLF in `.sh`/`.bash`, or in `.py` files mentioning marimo/molab (data files are ignored) |
 | `WIN-PATHCONV` | HIGH | `/marimo/` in shell commands without `MSYS_NO_PATHCONV=1` |
 | `WIN-NONASCII` | HIGH | non-ASCII in `.sh`/`.bash` or `execute-code*` files |
 | `PROC-PKILL-SELF` | HIGH | `pkill -f` in shell or Python |
 | `HF-SNAPSHOT` | HIGH | `snapshot_download(` |
 | `PATH-RELATIVE` | MEDIUM | `open("relative/path")` in `run_*.py`, `*_run.py`, `*runner*.py`, `stage*.py`, `*_stage.py` |
-| `GIT-UNPINNED` | MEDIUM | `git clone` with no later `checkout <sha>` / `reset --hard <sha>` |
-| `RESUME-NO-BANK` | MEDIUM | `run_*.py` / `*_run.py` with no HfApi, create_commit, upload_*, s3, gcs, fsspec or rsync |
+| `GIT-UNPINNED` | MEDIUM | `git clone` with no later `checkout`/`reset --hard` of a 7-40 char SHA, a `$VAR`/`{var}`, or a name like `COMMIT_SHA`/`pinned_rev` |
+| `RESUME-NO-BANK` | MEDIUM | `run_*.py` / `*_run.py` with no HfApi, create_commit, upload_*, s3, gcs, fsspec or rsync (test files are ignored) |
 
-Scans `.py .sh .bash .json .yml .yaml .toml` and skips `.git node_modules .venv __pycache__ dist build`. To suppress a false positive, put `# molab-ok: RULE_ID` on the same line. `TOS-*` rules ignore suppressions unless you pass `--allow-tos-suppress`.
+Scans `.py .sh .bash .json .yml .yaml .toml` and skips `.git node_modules .venv __pycache__ dist build`. Full-line comments are ignored by every rule except `TOS-SECRET` and `WIN-NONASCII`. A clone or log message such as `raise RuntimeError("git clone failed")` doesn't count as a clone. Tests often assert on the very strings the rules look for, so consider `--exclude tests`. To suppress a false positive, put `# molab-ok: RULE_ID` on the same line. `TOS-*` rules ignore suppressions unless you pass `--allow-tos-suppress`.
 
 ## Policy sources
 

@@ -12,6 +12,8 @@ SCAN_EXTS = {".py", ".sh", ".bash", ".json", ".yml", ".yaml", ".toml"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", "dist", "build"}
 SHELL_EXTS = {".sh", ".bash"}
 CODE_EXTS = SHELL_EXTS | {".py"}
+TEST_DIRS = {"tests", "test"}
+COMMENT_EXEMPT = {"TOS-SECRET", "WIN-NONASCII"}
 MAX_BYTES = 5_000_000
 
 TUNNEL_WORDS = ("ngro[k]", "cloudflare[d]", "localtunne[l]")
@@ -28,6 +30,8 @@ NOTEBOOK_RE = re.compile(r"^\s*import marimo\b|\bmarimo\.App\(|^@app\.cell", re.
 RUNNER_NAME_RE = re.compile(r"^(?:run_\w*|\w*_run)\.py$")
 STAGE_NAME_RE = re.compile(r"^(?:run_\w*|\w*_run|\w*runner\w*|stage\w*|\w*_stage)\.py$")
 SUPPRESS_RE = re.compile(r"#\s*molab-ok:\s*([A-Za-z0-9_,\s-]+)")
+COMMENT_RE = re.compile(r"^\s*#")
+MESSAGE_RE = re.compile(r"\b(?:raise|print|echo|logger\.\w+|logging\.\w+|warnings\.warn)\b")
 SHELL_CALL_RE = re.compile(r"\b(?:bash|subprocess|os\.system|execute-code|pair\s+execute)\b|\.sh\b")
 LOOP_RE = re.compile(r"^(\s*)while\s+(?:True|1|true|:)(?=[\s:;]|$)")
 KEEPALIVE_TARGET_RE = re.compile(r"/api/kernel|keep.?alive|ExecuteCellsCommand|run_cell|execute-code|pair\s+execute", re.I)
@@ -36,13 +40,16 @@ SLEEP_RE = re.compile(r"\bsleep\b")
 CLONE_RE = re.compile(r"\bgit[\s\"',]+clone\b")
 PIN_RE = re.compile(
     r"\b(?:checkout|reset[\s\"',]+--hard|switch[\s\"',]+--detach)[\s\"',]+"
-    r"(?:[0-9a-f]{7,40}\b|\$\{?\w+|\{\w+\}|\w*(?:sha|commit|rev|pin)\w*)",
+    r"(?:[0-9a-f]{7,40}\b|\$\{?\w+|\{\w+\}|(?:\w+_)?(?:sha|commit|rev|revision|pin|pinned)(?:_\w+)?\b)",
     re.I,
 )
 BANK_RE = re.compile(
     r"\b(?:HfApi|create_commit|upload_folder|upload_file|upload_large_folder|boto3|s3|gcs|gcsfs|rsync|fsspec)\b|s3://|gs://",
     re.I,
 )
+SSH_START_RE = re.compile(r"(?:^|[\s;&|(\"'\[,])ssh(?=[\s\"',\]])")
+SSH_ARG_OPTS = frozenset("BbcDEeFIiJLlmOopQRSWw")
+TOKEN_STRIP = "'\",[]()"
 
 MESSAGES = {
     "TOS-TUNNEL": "Tunnel, proxy or port forward exposes molab compute to outside traffic (bannable).",
@@ -52,7 +59,7 @@ MESSAGES = {
     "TOS-KEEPALIVE": "Unbounded sleep loop poking the kernel acts as an automated keep-alive (circumventing enforcement).",
     "KERNEL-RUNCELL": "ctx.run_cell blocks the scratchpad on long jobs; queue with ctx.enqueue_command(ExecuteCellsCommand(...)).",
     "KERNEL-RESTART": "Kernel restart/interrupt endpoint; never stop a running job without explicit user permission.",
-    "WIN-CRLF": "CRLF line endings break bash and molab transport; convert to LF.",
+    "WIN-CRLF": "CRLF line endings break bash and molab transport; convert to LF (on Windows check core.autocrlf, add .gitattributes eol=lf).",
     "WIN-PATHCONV": "Git Bash rewrites marimo container paths; prefix the command with MSYS_NO_PATHCONV=1.",
     "WIN-NONASCII": "Non-ASCII character in a transport script; Windows codepage conversion corrupts it.",
     "PROC-PKILL-SELF": "Pattern kill (pkill with -f) matches its own command line and can kill the caller; kill exact PIDs.",
@@ -63,11 +70,44 @@ MESSAGES = {
 }
 
 
+class SshForward:
+    def __init__(self, flags, start_re=SSH_START_RE):
+        self.flags = frozenset(flags)
+        self.start_re = start_re
+
+    def search(self, text):
+        return any(self._forwards(text[m.end():]) for m in self.start_re.finditer(text))
+
+    def _forwards(self, rest):
+        skip = False
+        for token in (t.strip(TOKEN_STRIP) for t in rest.split()):
+            if not token:
+                continue
+            if skip:
+                skip = False
+                continue
+            if not token.startswith("-") or token == "-":
+                return False
+            opts = token[1:]
+            for i, ch in enumerate(opts):
+                if ch in self.flags:
+                    return True
+                if ch in SSH_ARG_OPTS:
+                    skip = i == len(opts) - 1
+                    break
+        return False
+
+
 class Source:
     def __init__(self, name, text, notebook=None):
         path = Path(name)
         self.name = path.name
         self.ext = path.suffix.lower()
+        self.is_test = (
+            self.name.startswith("test_")
+            or self.name.endswith("_test.py")
+            or any(part in TEST_DIRS for part in path.parts[:-1])
+        )
         self.text = text
         self.lines = [line.rstrip("\r") for line in text.split("\n")]
         self.notebook = is_notebook(text) if notebook is None else notebook
@@ -105,7 +145,7 @@ LINE_RULES = (
     ("TOS-TUNNEL", "CRITICAL", _any, (
         re.compile(r"\b(?:%s)\b" % "|".join(TUNNEL_WORDS), re.I),
         re.compile(r"\bbore\.pu[b]\b|\bserve[o]\b", re.I),
-        re.compile(r"\bssh\s+.*\s-[A-Za-z]*[RLD]\b"),
+        SshForward("RLD"),
     )),
     ("TOS-DETACH", "CRITICAL", _code, (
         re.compile(r"start_new_session\s*=\s*True"),
@@ -113,7 +153,8 @@ LINE_RULES = (
     )),
     ("TOS-DETACH", "CRITICAL", _standalone_py, (re.compile(r"\bdaemon\s*=\s*True"),)),
     ("TOS-ALT-UI", "CRITICAL", _any, (
-        re.compile(r"\b(?:gradi[o]|streamli[t]|comfyu[i]|tensorboar[d])\b", re.I),
+        re.compile(r"\b(?:gradi[o]|streamli[t]|comfyu[i])\b", re.I),
+        re.compile(r"\btensorboar[d](?:\s+--\w+|\.program\b|\.main\b)|\bfrom\s+tensorboar[d]\s+import\s+program\b|%tensorboar[d]\b"),
         re.compile(r"\buvicorn\.run\b"),
         re.compile(r"\bhttp\.server\b"),
     )),
@@ -128,9 +169,9 @@ LINE_RULES = (
 
 
 def check_crlf(src):
-    if "\r\n" not in src.text:
+    if "\r\n" not in src.text or src.ext not in CODE_EXTS:
         return []
-    if src.ext not in SHELL_EXTS and not re.search(r"marimo|molab", src.text, re.I):
+    if src.ext == ".py" and not re.search(r"marimo|molab", src.text, re.I):
         return []
     return [("WIN-CRLF", "HIGH", src.text[: src.text.index("\r\n")].count("\n") + 1)]
 
@@ -141,7 +182,9 @@ def check_pathconv(src):
     return [
         ("WIN-PATHCONV", "HIGH", i + 1)
         for i, line in enumerate(src.lines)
-        if PATHCONV_RE.search(line) and (src.ext in SHELL_EXTS or SHELL_CALL_RE.search(line))
+        if not COMMENT_RE.match(line)
+        and PATHCONV_RE.search(line)
+        and (src.ext in SHELL_EXTS or SHELL_CALL_RE.search(line))
     ]
 
 
@@ -175,15 +218,19 @@ def check_keepalive(src):
 
 
 def check_git_unpinned(src):
-    return [
-        ("GIT-UNPINNED", "MEDIUM", src.text[: m.start()].count("\n") + 1)
-        for m in CLONE_RE.finditer(src.text)
-        if not PIN_RE.search(src.text, m.end())
-    ]
+    hits = []
+    for i, line in enumerate(src.lines):
+        match = CLONE_RE.search(line)
+        if not match or COMMENT_RE.match(line) or MESSAGE_RE.search(line):
+            continue
+        rest = line[match.end():] + "\n" + "\n".join(src.lines[i + 1:])
+        if not PIN_RE.search(rest):
+            hits.append(("GIT-UNPINNED", "MEDIUM", i + 1))
+    return hits
 
 
 def check_resume_bank(src):
-    if not RUNNER_NAME_RE.match(src.name) or BANK_RE.search(src.text):
+    if src.is_test or not RUNNER_NAME_RE.match(src.name) or BANK_RE.search(src.text):
         return []
     return [("RESUME-NO-BANK", "MEDIUM", 1)]
 
@@ -209,7 +256,7 @@ def _relative_literal(node):
 
 
 def check_relative_paths(src):
-    if src.ext != ".py" or not STAGE_NAME_RE.match(src.name):
+    if src.ext != ".py" or src.is_test or not STAGE_NAME_RE.match(src.name):
         return []
     try:
         tree = ast.parse(src.text)
@@ -238,13 +285,22 @@ def redact(line):
     return line
 
 
+def _line_hits(src, rule, severity, patterns):
+    skip_comments = rule not in COMMENT_EXEMPT
+    return [
+        (rule, severity, i + 1)
+        for i, line in enumerate(src.lines)
+        if not (skip_comments and COMMENT_RE.match(line)) and any(p.search(line) for p in patterns)
+    ]
+
+
 def scan_source(name, text, allow_tos_suppress=False, only=None, notebook=None):
     src = Source(name, text, notebook)
     hits = []
     for rule, severity, scope, patterns in LINE_RULES:
         if (only and rule not in only) or not scope(src):
             continue
-        hits.extend((rule, severity, i + 1) for i, line in enumerate(src.lines) if any(p.search(line) for p in patterns))
+        hits.extend(_line_hits(src, rule, severity, patterns))
     for check in FILE_CHECKS:
         hits.extend(check(src))
     findings, seen = [], set()
