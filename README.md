@@ -5,7 +5,7 @@
 A Claude Code plugin and portable Agent Skill that keeps agent-written code inside marimo **molab**'s Terms of Service and away from the operational traps that kill long-running jobs.
 
 - **Guard:** a `PreToolUse` hook. It blocks bannable or kernel-killing tool calls (tunnels, `nohup`, kernel restarts, `pkill -f`, CRLF shell scripts, hardcoded tokens) *before* they run.
-- **Auditor:** a deterministic scanner for existing repos. It covers 15 rules across TOS, kernel safety, Windows transport and resumability.
+- **Auditor:** a deterministic scanner for existing repos. It covers 16 rules across TOS, kernel safety, Windows transport and resumability.
 - **Skill:** hard rules, pre-flight and audit workflows, and references for the molab TOS and gotchas. It works in Claude Code, Antigravity, OpenCode and Hermes Agent.
 
 ## Install (one command)
@@ -96,13 +96,13 @@ rm -rf ~/.agents/skills/molab-compliance ~/.claude/skills/molab-compliance ~/.mo
 
 ## Guard
 
-Runs before every `Bash`, `PowerShell`, `Write`, `Edit` and `MultiEdit` call. It exits 2 with the reason on stderr, and Claude sees the reason and has to change approach.
+Runs before every `Bash`, `PowerShell`, `Monitor`, `Write`, `Edit` and `MultiEdit` call. It exits 2 with the reason on stderr, and Claude sees the reason and has to change approach.
 
 | Applies | Tool | Blocks |
 | --- | --- | --- |
-| everywhere | `Bash`, `PowerShell` | `/api/kernel/restart_session` and `/api/kernel/interrupt`; `/marimo/` paths without `MSYS_NO_PATHCONV=1`; `hf_`/`sk-` secrets in `execute-code` or `marimo pair execute` calls |
+| everywhere | `Bash`, `PowerShell`, `Monitor` | `/api/kernel/restart_session` and `/api/kernel/interrupt`; `/marimo/` paths without `MSYS_NO_PATHCONV=1`; `hf_`/`sk-` secrets in `execute-code` or `marimo pair execute` calls; detach, tunnel, alternative-UI, keep-alive or timed-exec patterns in the code those calls send (inline or heredoc, plus `.py` files named on the command line, which are also checked for secrets) |
 | everywhere | `Write`, `Edit`, `MultiEdit` | CRLF in `.sh`/`.bash`; hardcoded secrets in `.py`/`.sh`/`.bash`; tunnel, alternative-UI, detach or keep-alive patterns written into marimo notebooks |
-| molab projects only | `Bash`, `PowerShell` | ngrok, cloudflared, localtunnel, or `ssh -R` at command position; `nohup`, `crontab`, `setsid`, `disown`; `pkill -f` |
+| molab projects only | `Bash`, `PowerShell`, `Monitor` | ngrok, cloudflared, localtunnel, or `ssh -R` at command position; `nohup`, `crontab`, `setsid`, `disown`; `pkill -f`; `while true` loops that sleep and keep a kernel alive or run code in one |
 
 Rules marked "molab projects only" apply when any of these holds. Otherwise those commands pass, so your web apps, bots and servers are left alone.
 
@@ -139,6 +139,7 @@ python ~/.molab-compliance/skills/molab-compliance/scripts/audit_project.py <pat
 | `TOS-KEEPALIVE` | CRITICAL | unbounded loops that sleep and hit `/api/kernel` or execute cells |
 | `KERNEL-RUNCELL` | HIGH | `ctx.run_cell(` |
 | `KERNEL-RESTART` | HIGH | `/api/kernel/restart_session`, `/api/kernel/interrupt` |
+| `KERNEL-TIMED-EXEC` | HIGH | `while true` loops that sleep and run code in a kernel (`execute-code`, `marimo pair execute`, `ExecuteCellsCommand`, `run_cell`, `/api/kernel/run` or `/execute`), directly, through a function defined in the same file, or through a shell variable holding such a command, even when the loop can exit. Status and file-API calls that only send a token are not flagged |
 | `WIN-CRLF` | HIGH | CRLF in `.sh`/`.bash`, or in `.py` files mentioning marimo/molab (data files are ignored) |
 | `WIN-PATHCONV` | HIGH | `/marimo/` in shell commands without `MSYS_NO_PATHCONV=1` |
 | `WIN-NONASCII` | HIGH | non-ASCII in `.sh`/`.bash` or `execute-code*` files |

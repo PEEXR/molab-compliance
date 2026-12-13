@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -24,6 +25,10 @@ from audit_project import (
 CMD = r"(?:^|[;&|`(]|\$\()\s*(?:(?:sudo|exec|env|npx|command|nice|time|nohu[p]|setsi[d])\s+|\w+=\S*\s+)*"
 SCRATCHPAD_RE = re.compile(r"marimo\s+pair\s+execute|execute-code")
 NOTEBOOK_TOS_RULES = {"TOS-TUNNEL", "TOS-ALT-UI", "TOS-DETACH", "TOS-KEEPALIVE"}
+PAYLOAD_RULES = NOTEBOOK_TOS_RULES | {"KERNEL-TIMED-EXEC", "TOS-SECRET"}
+LOOP_RULES = {"TOS-KEEPALIVE", "KERNEL-TIMED-EXEC"}
+SHELL_TOOLS = ("Bash", "PowerShell", "Monitor")
+PAYLOAD_FILE_RE = re.compile(r"""^[^\s"'()\[\],;|&<>]+\.py$""")
 CONTEXT_COMMAND_RE = re.compile(r"\bmolab\b|\bmarimo\b|execute-code|MARIMO_TOKEN|/api/kernel", re.I)
 MANIFEST_NAMES = {"pyproject.toml", "setup.cfg", "setup.py", "environment.yml", "environment.yaml", "uv.lock", "Pipfile"}
 MARIMO_DEP_RE = re.compile(r"\bmarimo\b")
@@ -47,7 +52,53 @@ SCOPED_SHELL_RULES = (
 )
 
 
-def check_shell(command):
+def _command_line_args(command):
+    """Arguments of the command line itself: everything before a heredoc, split like a shell would, so code passed
+    inline (a quoted argument) stays one token and file names inside it are not mistaken for arguments."""
+    head = command.split("<<", 1)[0]
+    try:
+        tokens = shlex.split(head, posix=False)
+    except ValueError:
+        tokens = head.split()
+    for token in tokens:
+        if len(token) >= 2 and token[0] == token[-1] and token[0] in "\"'":
+            token = token[1:-1]
+        yield token.split("=", 1)[1] if token.startswith("--") and "=" in token else token
+
+
+def _payload_files(command, cwd):
+    """Python files named as arguments on a scratchpad command line (marimo pair execute --file x.py,
+    execute-code.sh x.py). Paths inside the payload refer to the remote box and are not read."""
+    base = Path(cwd or os.getcwd())
+    for token in _command_line_args(command):
+        if not PAYLOAD_FILE_RE.match(token):
+            continue
+        path = Path(token)
+        path = path if path.is_absolute() else base / path
+        try:
+            if path.is_file() and path.stat().st_size <= MANIFEST_BYTES:
+                yield path
+        except OSError:
+            continue
+
+
+def check_payload(command, cwd=None):
+    """Code sent into a kernel runs there: check it as notebook code (a daemon thread dies with the kernel, a
+    detached process does not)."""
+    sources = [("command line", command)] + [(p.name, _head(p, MANIFEST_BYTES)) for p in _payload_files(command, cwd)]
+    reasons = []
+    for label, text in sources:
+        only = PAYLOAD_RULES if label != "command line" else PAYLOAD_RULES - {"TOS-SECRET"}
+        for f in scan_source("payload.py", text, only=only, notebook=True):
+            reasons.append((f["rule"], f"{f['message']} (scratchpad payload, {label}, line {f['line']})"))
+    return reasons
+
+
+def check_loops(command):
+    return [(f["rule"], f"{f['message']} (line {f['line']} of the command)") for f in scan_source("command.sh", command, only=LOOP_RULES)]
+
+
+def check_shell(command, cwd=None):
     always = []
     if KERNEL_RESTART_RE.search(command):
         always.append(("KERNEL-RESTART", "Never restart or interrupt a molab kernel yourself; ask the user to do it."))
@@ -55,8 +106,20 @@ def check_shell(command):
         always.append(("WIN-PATHCONV", "Git Bash will rewrite the marimo container path; prefix with MSYS_NO_PATHCONV=1."))
     if SCRATCHPAD_RE.search(command) and any(p.search(command) for p in SECRET_PATTERNS):
         always.append(("TOS-SECRET", "Inline secret in a scratchpad call; load it from molab Secrets (.env) or os.environ."))
+    if SCRATCHPAD_RE.search(command):
+        always += check_payload(command, cwd)
     scoped = [(rule, message) for rule, pattern, message in SCOPED_SHELL_RULES if pattern.search(command)]
-    return always, scoped
+    scoped += check_loops(command)
+    return _dedupe(always), _dedupe(scoped)
+
+
+def _dedupe(reasons):
+    seen, out = set(), []
+    for rule, message in reasons:
+        if rule not in seen:
+            seen.add(rule)
+            out.append((rule, message))
+    return out
 
 
 def _head(path, limit):
@@ -162,9 +225,9 @@ def check_write(tool_name, tool_input):
 def evaluate(payload):
     tool = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    if tool in ("Bash", "PowerShell"):
+    if tool in SHELL_TOOLS:
         command = str(tool_input.get("command") or "")
-        reasons, scoped = check_shell(command)
+        reasons, scoped = check_shell(command, payload.get("cwd"))
         context = molab_context(payload, command) if scoped else None
         if context:
             reasons += scoped

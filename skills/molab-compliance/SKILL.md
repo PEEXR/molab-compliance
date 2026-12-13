@@ -65,7 +65,7 @@ Before launching a run cell, uploading scripts, or sending a long payload:
 | Severity | Rules |
 | --- | --- |
 | CRITICAL (exit 2) | `TOS-TUNNEL`, `TOS-DETACH`, `TOS-ALT-UI`, `TOS-SECRET`, `TOS-KEEPALIVE` |
-| HIGH (exit 1) | `KERNEL-RUNCELL`, `KERNEL-RESTART`, `WIN-CRLF`, `WIN-PATHCONV`, `WIN-NONASCII`, `PROC-PKILL-SELF`, `HF-SNAPSHOT` |
+| HIGH (exit 1) | `KERNEL-RUNCELL`, `KERNEL-RESTART`, `KERNEL-TIMED-EXEC`, `WIN-CRLF`, `WIN-PATHCONV`, `WIN-NONASCII`, `PROC-PKILL-SELF`, `HF-SNAPSHOT` |
 | MEDIUM (exit 1 with `--strict`) | `PATH-RELATIVE`, `GIT-UNPINNED`, `RESUME-NO-BANK` |
 
 Options: `--json`, `--strict`, `--exclude GLOB` (repeatable), `--allow-tos-suppress`.
@@ -74,15 +74,16 @@ A false positive can be suppressed on its own line with `# molab-ok: RULE_ID`. `
 
 ## Pre-execution guard (Claude Code plugin)
 
-When installed as a plugin, `scripts/pre_exec_guard.py` runs before each `Bash`, `PowerShell`, `Write`, `Edit` and `MultiEdit` call. It blocks (exit 2) on:
+When installed as a plugin, `scripts/pre_exec_guard.py` runs before each `Bash`, `PowerShell`, `Monitor`, `Write`, `Edit` and `MultiEdit` call. It blocks (exit 2) on:
 - **everywhere:**
   - kernel restart/interrupt calls
   - `/marimo/` paths without `MSYS_NO_PATHCONV=1`
   - secrets in scratchpad calls
+  - detach, tunnel, alternative-UI, keep-alive and timed-exec patterns in the code a scratchpad call sends (inline, heredoc, or a `.py` file named on the command line)
   - CRLF written to shell scripts
   - hardcoded secrets in code
   - TOS patterns written into marimo notebooks
-- **only in molab projects:** tunnels, `ssh -R`, `nohup`/`crontab`/`setsid`/`disown`, and `pkill -f`. A project counts as molab if any of these holds:
+- **only in molab projects:** tunnels, `ssh -R`, `nohup`/`crontab`/`setsid`/`disown`, `pkill -f`, and timed loops that keep a kernel alive or run code in one. A project counts as molab if any of these holds:
   - the command mentions molab/marimo
   - the project or a parent folder has a `.molab` marker file or a manifest that depends on marimo
   - there's a marimo notebook in the repo root or one level down

@@ -13,6 +13,7 @@ sys.path.insert(0, str(SCRIPTS))
 import audit_project as ap
 
 HF = "hf_" + "Ab3" * 10
+MT = "MARIMO_" + "TOKEN"
 SK = "sk-" + "Xy9" * 10
 NB = "import marimo\napp = marimo.App()\n\n@app.cell\ndef _():\n"
 
@@ -82,6 +83,16 @@ POSITIVES = [
     ("GIT-UNPINNED", "setup.py", "subprocess.run(['git', 'clone', URL])\nsubprocess.run(['git', 'checkout', 'main'])\n"),
     ("GIT-UNPINNED", "setup2.sh", "git clone https://github.com/x/y\ngit -C y checkout previous\n"),
     ("GIT-UNPINNED", "setup3.sh", "git clone https://github.com/x/y\ngit -C y checkout revisionist\n"),
+    ("GIT-UNPINNED", "setup4.sh", "git clone https://github.com/x/y\ngit -C y checkout -q main\n"),
+    ("KERNEL-TIMED-EXEC", "watch.sh", "while true; do\n  bash execute-code.sh status.py || exit 3\n  sleep 900\ndone\n"),
+    ("KERNEL-TIMED-EXEC", "pull.sh",
+     'EXE="${EXE:-$HOME/skills/scripts/execute-code.sh}"\nsend() {\n  bash "$EXE" --url "$1" "$2"\n}\nwhile true; do\n'
+     '  while read -r name url; do\n    send "$url" pull.py || break\n  done < boxes.txt\n  sleep 900\ndone\n'),
+    ("KERNEL-TIMED-EXEC", "oneline.sh",
+     'send() { bash execute-code.sh --url "$1" "$2"; }\nwhile true; do\n  send "$URL" pull.py || exit 3\n  sleep 900\ndone\n'),
+    ("KERNEL-TIMED-EXEC", "poll.py",
+     "def run(code):\n    requests.post(URL + '/api/kernel/execute', json={'code': code})\n\n"
+     "while True:\n    run('x = 1')\n    if finished():\n        break\n    time.sleep(60)\n"),
     ("RESUME-NO-BANK", "run_eval.py", "for x in items:\n    evaluate(x)\n"),
     ("RESUME-NO-BANK", "train_run.py", "train()\n"),
 ]
@@ -107,6 +118,28 @@ NEGATIVES = [
     ("TOS-SECRET", "b.py", "MARIMO_TOKEN = os.environ.get('MARIMO_TOKEN')\n"),
     ("TOS-SECRET", "c.py", 'name = "task-abcdefghijklmnopqrstuvwxyz"\n'),
     ("TOS-SECRET", "d.py", 'prefix = "hf_"\n'),
+    ("TOS-SECRET", "e.sh", MT + '="$2" bash run.sh\n'),
+    ("TOS-SECRET", "f.sh", MT + "='${TOKEN}' bash run.sh\n"),
+    ("KERNEL-TIMED-EXEC", "wait_then_run.sh",
+     "while true; do curl -s $URL/api/kernel/status | grep -q idle && break; sleep 30; done\nbash execute-code.sh job.py\n"),
+    ("KERNEL-TIMED-EXEC", "tail.sh", "while true; do\n  bash read-file.sh --tail 5 out.log || exit 1\n  sleep 300\ndone\n"),
+    ("KERNEL-TIMED-EXEC", "own_line_do.sh",
+     "while true\ndo\n  curl -s $URL/api/kernel/status | grep -q idle && break\n  sleep 30\ndone\nbash execute-code.sh job.py\n"),
+    ("KERNEL-TIMED-EXEC", "words.sh",
+     "while true; do\n  # do not restart the kernel here\n  echo all done\n  bash read-file.sh --tail 5 out.log || break\n"
+     "  sleep 60\ndone\nbash execute-code.sh job.py\n"),
+    ("KERNEL-TIMED-EXEC", "token_wait.sh",
+     'while true; do\n  curl -s -H "Authorization: Bearer $' + MT + '" $URL/api/kernel/status | grep -q idle && break\n'
+     "  sleep 30\ndone\n"),
+    ("KERNEL-TIMED-EXEC", "token_tail.sh",
+     "while true; do\n  " + MT + "=$T bash read-file.sh --tail 5 out.log || exit 1\n  sleep 300\ndone\n"),
+    ("KERNEL-TIMED-EXEC", "token_helper.py",
+     "def token():\n    return os.environ['" + MT + "']\n\nwhile True:\n"
+     "    s = requests.get(URL + '/api/kernel/status', headers={'Authorization': 'Bearer ' + token()}).json()\n"
+     "    if s['state'] == 'idle':\n        break\n    time.sleep(30)\n"),
+    ("KERNEL-TIMED-EXEC", "cells.py",
+     NB + "    ctx.run_cell(cid)\n\n\n@app.cell\ndef _():\n    while True:\n        for _ in range(3):\n            step()\n"
+     "        if finished():\n            break\n        time.sleep(60)\n"),
     ("TOS-KEEPALIVE", "wait.py", "while True:\n    s = requests.get(URL + '/api/kernel/status').json()\n    if s['status'] == 'idle':\n        break\n    time.sleep(30)\n"),
     ("TOS-KEEPALIVE", "loop.py", "while True:\n    step()\n    time.sleep(1)\n"),
     ("TOS-KEEPALIVE", "wait.sh", "while true; do curl -s $URL/api/kernel/status | grep -q idle && break; sleep 30; done\n"),
@@ -131,6 +164,9 @@ NEGATIVES = [
     ("GIT-UNPINNED", "setup4.py", "raise RuntimeError(f'git clone failed: {err}')\n"),
     ("GIT-UNPINNED", "setup5.py", "# !git clone https://github.com/x/y\n"),
     ("GIT-UNPINNED", "setup6.sh", "git clone https://github.com/x/y\ngit -C y checkout \"$commit_id\"\n"),
+    ("GIT-UNPINNED", "setup7.py",
+     "subprocess.run(['git', 'clone', '-q', URL, repo])\nsubprocess.run(['git', '-C', repo, 'checkout', '-q', REPO_SHA])\n"),
+    ("GIT-UNPINNED", "setup8.sh", "git clone https://github.com/x/y\ngit -C y checkout --quiet 3f2a9c1d\n"),
     ("RESUME-NO-BANK", "run_eval.py", "from huggingface_hub import HfApi\napi = HfApi()\n"),
     ("RESUME-NO-BANK", "run_sync.py", "fs.put(local, 's3://bucket/out')\n"),
     ("RESUME-NO-BANK", "eval.py", "for x in items:\n    evaluate(x)\n"),
@@ -329,3 +365,8 @@ def test_repo_has_no_crlf_in_scripts():
         if p.suffix in {".sh", ".py"} and ".git" not in p.parts and b"\r\n" in p.read_bytes()
     ]
     assert offenders == []
+
+
+def test_nested_shell_loop_body_reaches_the_outer_done():
+    text = "while true; do\n  for f in a b; do\n    echo $f\n  done\n  bash execute-code.sh x.py || exit 1\n  sleep 60\ndone\n"
+    assert "KERNEL-TIMED-EXEC" in rules("loop.sh", text)

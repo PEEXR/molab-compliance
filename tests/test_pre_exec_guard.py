@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "skills" / "molab-compliance" / "scripts" / "pre_exec_guard.py"
 HF = "hf_" + "Ab3" * 10
 SK = "sk-" + "Xy9" * 10
+MT = "MARIMO_" + "TOKEN"
 NB = "import marimo\napp = marimo.App()\n\n@app.cell\ndef _():\n"
 
 
@@ -277,3 +278,75 @@ def test_secret_value_not_echoed_in_reason(tmp_path):
 )
 def test_non_matching_or_malformed_input_allowed(payload):
     assert_allowed(run_guard(payload))
+
+
+DETACH_PAYLOAD = "bash execute-code.sh --url $URL - <<'PY'\nimport subprocess\nsubprocess.Popen(['python', 'run.py'], start_new_session=True)\nPY"
+
+
+def test_scratchpad_heredoc_payload_checked_everywhere(plain):
+    result = run_guard(shell(DETACH_PAYLOAD, plain))
+    assert_blocked(result, "TOS-DETACH")
+    assert "scratchpad payload" in result.stderr.decode()
+
+
+def test_scratchpad_payload_file_checked(plain):
+    put(plain / "job.py", "import subprocess\nsubprocess.Popen(cmd, start_new_session=True)\n")
+    assert_blocked(run_guard(shell("marimo pair execute --file job.py", plain)), "TOS-DETACH")
+
+
+def test_scratchpad_payload_file_secret_blocked(plain):
+    put(plain / "job.py", f'TOKEN = "{HF}"\n')
+    result = run_guard(shell("bash execute-code.sh --url $URL job.py", plain))
+    assert_blocked(result, "TOS-SECRET")
+    assert HF.encode() not in result.stderr
+
+
+def test_scratchpad_daemon_thread_allowed(plain):
+    command = "bash execute-code.sh - <<'PY'\nimport threading\nthreading.Thread(target=show, daemon=True).start()\nPY"
+    assert_allowed(run_guard(shell(command, plain)))
+
+
+def test_scratchpad_token_from_variable_allowed(plain):
+    assert_allowed(run_guard(shell(MT + '="$TOK" bash execute-code.sh --url "$URL" \'print(1)\'', plain)))
+
+
+def test_timed_kernel_exec_loop_blocked(molab):
+    result = run_guard(shell("while true; do bash execute-code.sh status.py || exit 3; sleep 900; done", molab))
+    assert_blocked(result, "KERNEL-TIMED-EXEC")
+
+
+def test_monitor_tool_is_guarded(molab):
+    command = "while true; do bash execute-code.sh status.py || break; sleep 60; done"
+    result = run_guard(shell(command, molab, tool="Monitor"))
+    assert_blocked(result, "KERNEL-TIMED-EXEC")
+    assert "blocked this Monitor call" in result.stderr.decode()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "while true; do bash read-file.sh --tail 3 out.log || break; sleep 60; done",
+        "while true; do " + MT + "=$T bash read-file.sh --tail 3 out.log || break; sleep 60; done",
+        "while true\ndo\n  curl -s $URL/api/kernel/status | grep -q idle && break\n  sleep 30\ndone\nbash execute-code.sh job.py",
+        "until curl -s $URL/api/kernel/status | grep -q idle; do sleep 5; done; bash execute-code.sh 'print(1)'",
+    ],
+)
+def test_monitor_file_watch_and_wait_then_run_allowed(molab, command):
+    assert_allowed(run_guard(shell(command, molab, tool="Monitor")))
+
+
+def test_monitor_websocket_payload_allowed():
+    assert_allowed(run_guard({"tool_name": "Monitor", "tool_input": {"ws": {"url": "wss://example.com/events"}}}))
+
+
+def test_paths_inside_the_payload_are_not_read_locally(plain):
+    put(plain / "train.py", "import subprocess\nsubprocess.Popen(cmd, start_new_session=True)\n")
+    heredoc = "bash execute-code.sh --url $URL - <<'PY'\nimport subprocess\nsubprocess.run(['python', 'train.py'])\nPY"
+    inline = "bash execute-code.sh --url $URL \"subprocess.run(['python', 'train.py'])\""
+    assert_allowed(run_guard(shell(heredoc, plain)))
+    assert_allowed(run_guard(shell(inline, plain)))
+
+
+def test_payload_file_given_with_equals_is_read(plain):
+    put(plain / "job.py", "import subprocess\nsubprocess.Popen(cmd, start_new_session=True)\n")
+    assert_blocked(run_guard(shell("marimo pair execute --file=job.py", plain)), "TOS-DETACH")
