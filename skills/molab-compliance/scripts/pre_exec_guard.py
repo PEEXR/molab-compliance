@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -27,7 +28,7 @@ NOTEBOOK_TOS_RULES = {"TOS-TUNNEL", "TOS-ALT-UI", "TOS-DETACH", "TOS-KEEPALIVE"}
 PAYLOAD_RULES = NOTEBOOK_TOS_RULES | {"KERNEL-TIMED-EXEC", "TOS-SECRET"}
 LOOP_RULES = {"TOS-KEEPALIVE", "KERNEL-TIMED-EXEC"}
 SHELL_TOOLS = ("Bash", "PowerShell", "Monitor")
-PAYLOAD_FILE_RE = re.compile(r"""(?:^|[\s=])["']?([^\s"';|&<>]+\.py)\b""")
+PAYLOAD_FILE_RE = re.compile(r"""^[^\s"'()\[\],;|&<>]+\.py$""")
 CONTEXT_COMMAND_RE = re.compile(r"\bmolab\b|\bmarimo\b|execute-code|MARIMO_TOKEN|/api/kernel", re.I)
 MANIFEST_NAMES = {"pyproject.toml", "setup.cfg", "setup.py", "environment.yml", "environment.yaml", "uv.lock", "Pipfile"}
 MARIMO_DEP_RE = re.compile(r"\bmarimo\b")
@@ -51,11 +52,28 @@ SCOPED_SHELL_RULES = (
 )
 
 
+def _command_line_args(command):
+    """Arguments of the command line itself: everything before a heredoc, split like a shell would, so code passed
+    inline (a quoted argument) stays one token and file names inside it are not mistaken for arguments."""
+    head = command.split("<<", 1)[0]
+    try:
+        tokens = shlex.split(head, posix=False)
+    except ValueError:
+        tokens = head.split()
+    for token in tokens:
+        if len(token) >= 2 and token[0] == token[-1] and token[0] in "\"'":
+            token = token[1:-1]
+        yield token.split("=", 1)[1] if token.startswith("--") and "=" in token else token
+
+
 def _payload_files(command, cwd):
-    """Python files named on a scratchpad command line (marimo pair execute --file x.py, execute-code.sh x.py)."""
+    """Python files named as arguments on a scratchpad command line (marimo pair execute --file x.py,
+    execute-code.sh x.py). Paths inside the payload refer to the remote box and are not read."""
     base = Path(cwd or os.getcwd())
-    for match in PAYLOAD_FILE_RE.finditer(command):
-        path = Path(match.group(1))
+    for token in _command_line_args(command):
+        if not PAYLOAD_FILE_RE.match(token):
+            continue
+        path = Path(token)
         path = path if path.is_absolute() else base / path
         try:
             if path.is_file() and path.stat().st_size <= MANIFEST_BYTES:

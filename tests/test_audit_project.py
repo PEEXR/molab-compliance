@@ -86,8 +86,10 @@ POSITIVES = [
     ("GIT-UNPINNED", "setup4.sh", "git clone https://github.com/x/y\ngit -C y checkout -q main\n"),
     ("KERNEL-TIMED-EXEC", "watch.sh", "while true; do\n  bash execute-code.sh status.py || exit 3\n  sleep 900\ndone\n"),
     ("KERNEL-TIMED-EXEC", "pull.sh",
-     'send() {\n  ' + MT + '="$2" bash "$EXE" --url "$1" "$3"\n}\nwhile true; do\n'
-     '  while read -r name url tok; do\n    send "$url" "$tok" pull.py || break\n  done < boxes.txt\n  sleep 900\ndone\n'),
+     'EXE="${EXE:-$HOME/skills/scripts/execute-code.sh}"\nsend() {\n  bash "$EXE" --url "$1" "$2"\n}\nwhile true; do\n'
+     '  while read -r name url; do\n    send "$url" pull.py || break\n  done < boxes.txt\n  sleep 900\ndone\n'),
+    ("KERNEL-TIMED-EXEC", "oneline.sh",
+     'send() { bash execute-code.sh --url "$1" "$2"; }\nwhile true; do\n  send "$URL" pull.py || exit 3\n  sleep 900\ndone\n'),
     ("KERNEL-TIMED-EXEC", "poll.py",
      "def run(code):\n    requests.post(URL + '/api/kernel/execute', json={'code': code})\n\n"
      "while True:\n    run('x = 1')\n    if finished():\n        break\n    time.sleep(60)\n"),
@@ -121,6 +123,23 @@ NEGATIVES = [
     ("KERNEL-TIMED-EXEC", "wait_then_run.sh",
      "while true; do curl -s $URL/api/kernel/status | grep -q idle && break; sleep 30; done\nbash execute-code.sh job.py\n"),
     ("KERNEL-TIMED-EXEC", "tail.sh", "while true; do\n  bash read-file.sh --tail 5 out.log || exit 1\n  sleep 300\ndone\n"),
+    ("KERNEL-TIMED-EXEC", "own_line_do.sh",
+     "while true\ndo\n  curl -s $URL/api/kernel/status | grep -q idle && break\n  sleep 30\ndone\nbash execute-code.sh job.py\n"),
+    ("KERNEL-TIMED-EXEC", "words.sh",
+     "while true; do\n  # do not restart the kernel here\n  echo all done\n  bash read-file.sh --tail 5 out.log || break\n"
+     "  sleep 60\ndone\nbash execute-code.sh job.py\n"),
+    ("KERNEL-TIMED-EXEC", "token_wait.sh",
+     'while true; do\n  curl -s -H "Authorization: Bearer $' + MT + '" $URL/api/kernel/status | grep -q idle && break\n'
+     "  sleep 30\ndone\n"),
+    ("KERNEL-TIMED-EXEC", "token_tail.sh",
+     "while true; do\n  " + MT + "=$T bash read-file.sh --tail 5 out.log || exit 1\n  sleep 300\ndone\n"),
+    ("KERNEL-TIMED-EXEC", "token_helper.py",
+     "def token():\n    return os.environ['" + MT + "']\n\nwhile True:\n"
+     "    s = requests.get(URL + '/api/kernel/status', headers={'Authorization': 'Bearer ' + token()}).json()\n"
+     "    if s['state'] == 'idle':\n        break\n    time.sleep(30)\n"),
+    ("KERNEL-TIMED-EXEC", "cells.py",
+     NB + "    ctx.run_cell(cid)\n\n\n@app.cell\ndef _():\n    while True:\n        for _ in range(3):\n            step()\n"
+     "        if finished():\n            break\n        time.sleep(60)\n"),
     ("TOS-KEEPALIVE", "wait.py", "while True:\n    s = requests.get(URL + '/api/kernel/status').json()\n    if s['status'] == 'idle':\n        break\n    time.sleep(30)\n"),
     ("TOS-KEEPALIVE", "loop.py", "while True:\n    step()\n    time.sleep(1)\n"),
     ("TOS-KEEPALIVE", "wait.sh", "while true; do curl -s $URL/api/kernel/status | grep -q idle && break; sleep 30; done\n"),

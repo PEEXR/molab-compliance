@@ -139,7 +139,7 @@ python ~/.molab-compliance/skills/molab-compliance/scripts/audit_project.py <pat
 | `TOS-KEEPALIVE` | CRITICAL | unbounded loops that sleep and hit `/api/kernel` or execute cells |
 | `KERNEL-RUNCELL` | HIGH | `ctx.run_cell(` |
 | `KERNEL-RESTART` | HIGH | `/api/kernel/restart_session`, `/api/kernel/interrupt` |
-| `KERNEL-TIMED-EXEC` | HIGH | `while true` loops that sleep and run code in a kernel (`execute-code`, `marimo pair execute`, `ExecuteCellsCommand`, `run_cell`, `/api/kernel/run` or `/execute`, a marimo token), directly or through a function defined in the same file, even when the loop can exit |
+| `KERNEL-TIMED-EXEC` | HIGH | `while true` loops that sleep and run code in a kernel (`execute-code`, `marimo pair execute`, `ExecuteCellsCommand`, `run_cell`, `/api/kernel/run` or `/execute`), directly, through a function defined in the same file, or through a shell variable holding such a command, even when the loop can exit. Status and file-API calls that only send a token are not flagged |
 | `WIN-CRLF` | HIGH | CRLF in `.sh`/`.bash`, or in `.py` files mentioning marimo/molab (data files are ignored) |
 | `WIN-PATHCONV` | HIGH | `/marimo/` in shell commands without `MSYS_NO_PATHCONV=1` |
 | `WIN-NONASCII` | HIGH | non-ASCII in `.sh`/`.bash` or `execute-code*` files |

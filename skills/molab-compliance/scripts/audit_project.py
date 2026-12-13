@@ -36,13 +36,19 @@ SHELL_CALL_RE = re.compile(r"\b(?:bash|subprocess|os\.system|execute-code|pair\s
 LOOP_RE = re.compile(r"^(\s*)while\s+(?:True|1|true|:)(?=[\s:;]|$)")
 KEEPALIVE_TARGET_RE = re.compile(r"/api/kernel|keep.?alive|ExecuteCellsCommand|run_cell|execute-code|pair\s+execute", re.I)
 LOOP_EXIT_RE = re.compile(r"\b(?:break|return|exit)\b")
+# Running code in a kernel. A marimo token alone is not: read-only status and file-API calls send it too.
 KERNEL_EXEC_RE = re.compile(
-    r"execute-code|execute_code|pair\s+execute|ExecuteCellsCommand|\brun_cell\b|/api/kernel/(?:run|execute)\b|MARIMO_TOKEN"
+    r"execute-code|execute_code|pair\s+execute|ExecuteCellsCommand|\brun_cell\b|/api/kernel/(?:run|execute)\b"
 )
 SH_FUNC_RE = re.compile(r"^(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{?\s*(?:#.*)?$")
+SH_FUNC_ONELINE_RE = re.compile(r"^(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{(.*)\}\s*;?\s*(?:#.*)?$")
+SH_VAR_RE = re.compile(r"^\s*(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w*)=(.*)$")
 PY_FUNC_RE = re.compile(r"^(\s*)(?:async\s+)?def\s+(\w+)\s*\(")
-SH_DO_RE = re.compile(r"(?:^|[;\s])do(?=\s|$)")
-SH_DONE_RE = re.compile(r"(?:^|[;\s])done\b")
+# do/done count only as keywords: at the start of a command, after `;`, outside quotes and comments.
+SH_DO_RE = re.compile(r"(?:^|;)\s*do\b")
+SH_DONE_RE = re.compile(r"(?:^|;)\s*done\b")
+SH_QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+SH_COMMENT_RE = re.compile(r"(?:^|\s)#.*$")
 SLEEP_RE = re.compile(r"\bsleep\b")
 CLONE_RE = re.compile(r"\bgit[\s\"',]+clone\b")
 PIN_RE = re.compile(
@@ -196,25 +202,52 @@ def check_pathconv(src):
     ]
 
 
+def _sh_code(line):
+    """A shell line without quoted strings and comments, for keyword counting."""
+    return SH_COMMENT_RE.sub("", SH_QUOTED_RE.sub("''", line))
+
+
 def _loop_body(src, start, indent):
-    first = src.lines[start]
-    if src.ext != ".py" and re.search(r"\bdone\b", first):
-        return [first]
-    body = [first]
-    depth = 1  # shell: nested do/done pairs belong to this loop's body
-    for line in src.lines[start + 1:]:
-        if src.ext == ".py":
+    if src.ext == ".py":
+        body = [src.lines[start]]
+        for line in src.lines[start + 1:]:
             if line.strip() and len(line) - len(line.lstrip()) <= indent:
                 break
-        else:
-            depth += len(SH_DO_RE.findall(line)) - len(SH_DONE_RE.findall(line))
-            if depth <= 0:
-                break
+            body.append(line)
+        return body
+    # Shell: the body runs from the loop line to the `done` that closes its `do`, which may be on a later line
+    # (`while true` / `do`) and may enclose nested loops.
+    body, depth, opened = [], 0, False
+    for line in src.lines[start:]:
         body.append(line)
+        if COMMENT_RE.match(line):
+            continue
+        code = _sh_code(line)
+        opens, closes = len(SH_DO_RE.findall(code)), len(SH_DONE_RE.findall(code))
+        depth += opens - closes
+        opened = opened or opens > 0
+        if opened and depth <= 0:
+            break
     return body
 
 
-def _kernel_exec_functions(src):
+def _exec_variables(src):
+    """Shell variables assigned a kernel-execution command, e.g. EXE=".../execute-code.sh"."""
+    if src.ext == ".py":
+        return set()
+    names = set()
+    for line in src.lines:
+        match = SH_VAR_RE.match(line)
+        if match and KERNEL_EXEC_RE.search(match.group(2)):
+            names.add(match.group(1))
+    return names
+
+
+def _runs_code(text, exec_vars):
+    return bool(KERNEL_EXEC_RE.search(text)) or any(re.search(r"\$\{?%s\b" % re.escape(v), text) for v in exec_vars)
+
+
+def _kernel_exec_functions(src, exec_vars):
     """Names of functions in this file whose body runs code in a marimo kernel."""
     names = set()
     for i, line in enumerate(src.lines):
@@ -228,15 +261,24 @@ def _kernel_exec_functions(src):
                     break
                 body.append(nxt)
         else:
-            match = SH_FUNC_RE.match(line.strip()) if not line[:1].isspace() else None
+            if line[:1].isspace():
+                continue
+            one = SH_FUNC_ONELINE_RE.match(line.strip())
+            match = one or SH_FUNC_RE.match(line.strip())
             if not match:
                 continue
             name, body = match.group(1), []
-            for nxt in src.lines[i + 1:]:
-                if nxt.startswith("}"):
-                    break
-                body.append(nxt)
-        if KERNEL_EXEC_RE.search("\n".join(body)):
+            if one:
+                body.append(one.group(2))
+            else:
+                for nxt in src.lines[i + 1:]:
+                    if nxt.startswith("}"):
+                        break
+                    body.append(nxt)
+        # marimo cells are all `def _():`; a name like `_` would match any throwaway variable in a loop body
+        if len(name.strip("_")) < 2:
+            continue
+        if _runs_code("\n".join(body), exec_vars):
             names.add(name)
     return names
 
@@ -245,7 +287,7 @@ def check_keepalive(src):
     if src.ext not in CODE_EXTS:
         return []
     hits = []
-    exec_funcs = None
+    exec_vars = exec_funcs = None
     for i, line in enumerate(src.lines):
         match = LOOP_RE.match(line)
         if not match:
@@ -257,9 +299,10 @@ def check_keepalive(src):
             hits.append(("TOS-KEEPALIVE", "CRITICAL", i + 1))
             continue
         if exec_funcs is None:
-            exec_funcs = _kernel_exec_functions(src)
-        calls = any(re.search(r"(?<![\w.-])%s\b" % re.escape(name), body) for name in exec_funcs)
-        if KERNEL_EXEC_RE.search(body) or calls:
+            exec_vars = _exec_variables(src)
+            exec_funcs = _kernel_exec_functions(src, exec_vars)
+        calls = any(re.search(r"(?<![\w.$-])%s\b" % re.escape(name), body) for name in exec_funcs)
+        if _runs_code(body, exec_vars) or calls:
             hits.append(("KERNEL-TIMED-EXEC", "HIGH", i + 1))
     return hits
 

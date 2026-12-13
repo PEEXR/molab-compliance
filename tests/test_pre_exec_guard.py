@@ -316,7 +316,7 @@ def test_timed_kernel_exec_loop_blocked(molab):
 
 
 def test_monitor_tool_is_guarded(molab):
-    command = "while true; do " + MT + '="$T" bash run.sh || break; sleep 60; done'
+    command = "while true; do bash execute-code.sh status.py || break; sleep 60; done"
     result = run_guard(shell(command, molab, tool="Monitor"))
     assert_blocked(result, "KERNEL-TIMED-EXEC")
     assert "blocked this Monitor call" in result.stderr.decode()
@@ -326,6 +326,8 @@ def test_monitor_tool_is_guarded(molab):
     "command",
     [
         "while true; do bash read-file.sh --tail 3 out.log || break; sleep 60; done",
+        "while true; do " + MT + "=$T bash read-file.sh --tail 3 out.log || break; sleep 60; done",
+        "while true\ndo\n  curl -s $URL/api/kernel/status | grep -q idle && break\n  sleep 30\ndone\nbash execute-code.sh job.py",
         "until curl -s $URL/api/kernel/status | grep -q idle; do sleep 5; done; bash execute-code.sh 'print(1)'",
     ],
 )
@@ -335,3 +337,16 @@ def test_monitor_file_watch_and_wait_then_run_allowed(molab, command):
 
 def test_monitor_websocket_payload_allowed():
     assert_allowed(run_guard({"tool_name": "Monitor", "tool_input": {"ws": {"url": "wss://example.com/events"}}}))
+
+
+def test_paths_inside_the_payload_are_not_read_locally(plain):
+    put(plain / "train.py", "import subprocess\nsubprocess.Popen(cmd, start_new_session=True)\n")
+    heredoc = "bash execute-code.sh --url $URL - <<'PY'\nimport subprocess\nsubprocess.run(['python', 'train.py'])\nPY"
+    inline = "bash execute-code.sh --url $URL \"subprocess.run(['python', 'train.py'])\""
+    assert_allowed(run_guard(shell(heredoc, plain)))
+    assert_allowed(run_guard(shell(inline, plain)))
+
+
+def test_payload_file_given_with_equals_is_read(plain):
+    put(plain / "job.py", "import subprocess\nsubprocess.Popen(cmd, start_new_session=True)\n")
+    assert_blocked(run_guard(shell("marimo pair execute --file=job.py", plain)), "TOS-DETACH")
