@@ -350,3 +350,18 @@ def test_paths_inside_the_payload_are_not_read_locally(plain):
 def test_payload_file_given_with_equals_is_read(plain):
     put(plain / "job.py", "import subprocess\nsubprocess.Popen(cmd, start_new_session=True)\n")
     assert_blocked(run_guard(shell("marimo pair execute --file=job.py", plain)), "TOS-DETACH")
+
+
+def test_rest_scratchpad_payload_checked(plain):
+    command = (
+        "curl -s -X POST $URL/api/kernel/scratchpad/run -H 'Marimo-Session-Id: s1' "
+        "-d '{\"code\": \"import subprocess; subprocess.Popen(cmd, start_new_session=True)\"}'"
+    )
+    result = run_guard(shell(command, plain))
+    assert_blocked(result, "TOS-DETACH")
+    assert "scratchpad payload" in result.stderr.decode()
+
+
+def test_rest_scratchpad_inline_secret_blocked(plain):
+    command = f"curl -s -X POST $URL/api/kernel/scratchpad/run -d '{{\"code\": \"TOKEN = \\\"{HF}\\\"\"}}'"
+    assert_blocked(run_guard(shell(command, plain)), "TOS-SECRET")

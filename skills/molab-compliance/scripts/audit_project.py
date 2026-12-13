@@ -38,7 +38,7 @@ KEEPALIVE_TARGET_RE = re.compile(r"/api/kernel|keep.?alive|ExecuteCellsCommand|r
 LOOP_EXIT_RE = re.compile(r"\b(?:break|return|exit)\b")
 # Running code in a kernel. A marimo token alone is not: read-only status and file-API calls send it too.
 KERNEL_EXEC_RE = re.compile(
-    r"execute-code|execute_code|pair\s+execute|ExecuteCellsCommand|\brun_cell\b|/api/kernel/(?:run|execute)\b"
+    r"execute-code|execute_code|pair\s+execute|ExecuteCellsCommand|\brun_cell\b|/api/kernel/(?:run|execute|scratchpad/run)\b"
 )
 SH_FUNC_RE = re.compile(r"^(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{?\s*(?:#.*)?$")
 SH_FUNC_ONELINE_RE = re.compile(r"^(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{(.*)\}\s*;?\s*(?:#.*)?$")

@@ -23,7 +23,7 @@ from audit_project import (
 )
 
 CMD = r"(?:^|[;&|`(]|\$\()\s*(?:(?:sudo|exec|env|npx|command|nice|time|nohu[p]|setsi[d])\s+|\w+=\S*\s+)*"
-SCRATCHPAD_RE = re.compile(r"marimo\s+pair\s+execute|execute-code")
+SCRATCHPAD_RE = re.compile(r"marimo\s+pair\s+execute|execute-code|/api/kernel/scratchpad/run\b")
 NOTEBOOK_TOS_RULES = {"TOS-TUNNEL", "TOS-ALT-UI", "TOS-DETACH", "TOS-KEEPALIVE"}
 PAYLOAD_RULES = NOTEBOOK_TOS_RULES | {"KERNEL-TIMED-EXEC", "TOS-SECRET"}
 LOOP_RULES = {"TOS-KEEPALIVE", "KERNEL-TIMED-EXEC"}
