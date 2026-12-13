@@ -6,7 +6,18 @@ A Claude Code plugin and portable Agent Skill that keeps agent-written code insi
 
 - **Guard:** a `PreToolUse` hook. It blocks bannable or kernel-killing tool calls (tunnels, `nohup`, kernel restarts, `pkill -f`, CRLF shell scripts, hardcoded tokens) *before* they run.
 - **Auditor:** a deterministic scanner for existing repos. It covers 16 rules across TOS, kernel safety, Windows transport and resumability.
-- **Skill:** hard rules, pre-flight and audit workflows, and references for the molab TOS and gotchas. It works in Claude Code, Antigravity, OpenCode and Hermes Agent.
+- **Watcher:** `molab_watch.py` reads kernel status and files through the marimo server, never the kernel, so it is safe while a long cell runs.
+- **Skill:** hard rules, pre-flight and audit workflows, and references for the molab TOS, how cells and the scratchpad behave, and field-tested gotchas. It works in Claude Code, Antigravity, OpenCode and Hermes Agent.
+
+## The one thing to know before running a long job on molab
+
+**A scratchpad call to a busy kernel stops the running cell.** The call (`execute-code.sh`, `marimo pair execute`) queues behind the cell; after about a minute of silence the stream closes, and the server interrupts the kernel on disconnect. The cell gets `KeyboardInterrupt`, even one the user started from the editor (verified on molab, marimo 0.25.2, 2026-12-10). So:
+
+- check `molab_watch.py status` first and send code only when it says `idle`;
+- start long cells with `ctx.enqueue_command(ExecuteCellsCommand(...))` (or let the user press Run), not `ctx.run_cell`;
+- watch a running job with `molab_watch.py read --tail N` / `ls`, never with scratchpad calls or timers.
+
+The full story, with notebook layout and reconnect traps, is in [`references/cells.md`](skills/molab-compliance/references/cells.md).
 
 ## Install (one command)
 
@@ -117,6 +128,23 @@ Rules marked "molab projects only" apply when any of these holds. Otherwise thos
 The project scan runs only after a molab-only rule has matched, so ordinary commands cost nothing extra. When a block happens, the message says which signal applied.
 
 Words that only appear as arguments are allowed (for example `grep -rn ngrok src/`). So are SSH options after the remote host (`ssh host "ls -lR"`) and a malformed hook payload. The hook launcher (`hooks/guard.sh`) picks the first interpreter that is really Python 3.10+, skipping the Windows Store stubs.
+
+## Watcher
+
+```bash
+export MARIMO_TOKEN=...   # the notebook's token; kept off the command line
+python ~/.molab-compliance/skills/molab-compliance/scripts/molab_watch.py --url URL status
+python ~/.molab-compliance/skills/molab-compliance/scripts/molab_watch.py --url URL read runs/train.log --tail 20
+python ~/.molab-compliance/skills/molab-compliance/scripts/molab_watch.py --url URL ls runs
+```
+
+| `status` exit | Meaning |
+| --- | --- |
+| 0 | kernel idle: a scratchpad call is safe |
+| 3 | a cell is running: send nothing to this kernel |
+| 4 | notebook gone (HTTP 410), unreachable, or any other state |
+
+It uses `GET /api/sessions`, `GET /api/kernel/status` and the file-explorer API (`/api/files/file_details`, `/api/files/list_files`), all answered by the server. Standard library only.
 
 ## Auditor
 

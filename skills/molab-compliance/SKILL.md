@@ -26,7 +26,7 @@ On Windows, use `py` if `python` is missing.
    - proxies for molab AI endpoints
    - automated keep-alives
 2. **Never stop, restart or interrupt a running job** without explicit user permission. Never call `/api/kernel/restart_session` or `/api/kernel/interrupt` yourself. If the user wants it, they trigger it.
-3. **Never send a scratchpad call to a busy kernel.** Before `execute-code.sh` or `marimo pair execute`, `GET /api/kernel/status` and continue only on `idle`.
+3. **Never send a scratchpad call to a busy kernel.** Before `execute-code.sh` or `marimo pair execute`, check the kernel and continue only on `idle`: `python <skill-dir>/scripts/molab_watch.py --url URL status` exits 0 only then. A call to a busy kernel stops the running cell (`references/cells.md`). Watch a running job with `molab_watch.py read --tail N` / `ls`, never with scratchpad calls.
 4. **Secrets** go in molab's Secrets panel (`.env`) or scratchpad `os.environ`. Never put them in cells, scripts or payloads.
 5. **Any job over 1 hour must be resumable.** Each finished unit is written atomically and banked off-box right away (Hugging Face, S3/GCS). Box-local setup `.done` markers are never restored. Each session re-runs setup.
 
@@ -43,7 +43,8 @@ Before launching a run cell, uploading scripts, or sending a long payload:
    - The run is queued with `ctx.enqueue_command(ExecuteCellsCommand(...))`, not `ctx.run_cell`.
    - Code goes over with `marimo pair execute --file`, ASCII only, under ~30 KB per payload.
    - Paths are anchored with `Path(__file__)`, and outputs are written atomically and banked per unit.
-   - The kernel status is `idle`.
+   - The kernel status is `idle` (`molab_watch.py status` exits 0).
+   - Old `<prefix>_run` cells on a reconnected notebook are deleted before any upstream cell runs.
 4. Re-run the audit until the exit code is `0`.
 
 ## Workflow B: audit an existing project
@@ -94,4 +95,6 @@ When it blocks, read the reason and change the approach. If a molab project isn'
 ## References
 
 - `references/tos-rules.md`: the official restrictions and storage/secrets policy, verbatim vs derived. Read it for any question about what is allowed.
+- `references/cells.md`: how cells, the scratchpad and the kernel interact. Read it before starting or watching a long job: why a call to a busy kernel stops the cell, how to start a long cell (`enqueue_command`), notebook layout, read-only monitoring, reconnected notebooks.
+- `scripts/molab_watch.py`: kernel status and file reads through the server, never the kernel (`status`, `read --tail N`, `ls`). Safe while a cell runs.
 - `references/gotchas.md`: read it when hitting Windows transport problems, HTTP 410 / sandbox death, reconnect issues, process control, gVisor, Hugging Face limits, or package/CUDA build failures.
