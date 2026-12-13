@@ -111,9 +111,9 @@ Runs before every `Bash`, `PowerShell`, `Monitor`, `Write`, `Edit` and `MultiEdi
 
 | Applies | Tool | Blocks |
 | --- | --- | --- |
-| everywhere | `Bash`, `PowerShell`, `Monitor` | `/api/kernel/restart_session` and `/api/kernel/interrupt`; under Git Bash on Windows, a `/marimo/...` path without `MSYS_NO_PATHCONV=1`; `hf_`/`sk-` secrets in `execute-code`, `marimo pair execute` or `/api/kernel/scratchpad/run` calls; detach, tunnel, alternative-UI, keep-alive or timed-exec patterns in the code those calls send (inline or heredoc, plus `.py` files named on the command line, which are also checked for secrets) |
+| everywhere | `Bash`, `PowerShell`, `Monitor` | calls to `/api/kernel/restart_session`, `/api/kernel/interrupt` or `/api/kernel/shutdown`; under Git Bash on Windows, a `/marimo/...` argument without `MSYS_NO_PATHCONV=1`; `hf_`/`sk-`/`MARIMO_TOKEN` secrets in `execute-code`, `marimo pair execute` or `/api/kernel/scratchpad/run` calls; detach, tunnel, alternative-UI, keep-alive or timed-exec patterns in the code those calls send (inline, heredoc, a JSON request body, or `.py` files given as arguments, via `$(cat x.py)` or piped from `cat`, which are also checked for secrets) |
 | everywhere | `Write`, `Edit`, `MultiEdit` | CRLF in `.sh`/`.bash`; hardcoded secrets in `.py`/`.sh`/`.bash`; tunnel, alternative-UI, detach or keep-alive patterns written into marimo notebooks |
-| molab projects only | `Bash`, `PowerShell`, `Monitor` | ngrok, cloudflared, localtunnel, or `ssh -R` at command position; `nohup`, `crontab`, `setsid`, `disown`; `pkill -f`; `while true` loops that sleep and keep a kernel alive or run code in one |
+| molab projects only | `Bash`, `PowerShell`, `Monitor` | ngrok, cloudflared, localtunnel (`lt`), or `ssh -R` run as a command; `nohup`, `crontab`, `setsid`, `disown`; `pkill -f`/`--full`; unbounded loops (`while true`, `while sleep N`, `until false`, `for ((;;))`, PowerShell `while ($true)`, `python -c`/heredoc `while True`) that sleep and keep a kernel alive or run code in one |
 
 Rules marked "molab projects only" apply when any of these holds. Otherwise those commands pass, so your web apps, bots and servers are left alone.
 
@@ -122,12 +122,14 @@ Rules marked "molab projects only" apply when any of these holds. Otherwise thos
 | The command mentions molab or marimo | `nohup marimo run nb.py`, `execute-code.sh`, `MARIMO_TOKEN`, `/api/kernel` |
 | A `.molab` marker file in the working directory or any parent | `touch .molab` at the repo root |
 | A manifest in the working directory or any parent depends on marimo | `pyproject.toml`, `requirements*.txt`, `setup.cfg`, `setup.py`, `environment.yml`, `uv.lock`, `Pipfile` |
-| A marimo notebook in the repo root or one directory down | `notebooks/pilot.py` containing `marimo.App(` |
+| A marimo notebook in the repo root or one directory down (the repo root is the nearest parent with `.git`) | `notebooks/pilot.py` containing `marimo.App(` |
 | An environment override | `MOLAB_COMPLIANCE_ENFORCE=always` (e.g. in Claude Code `settings.json` `env`) |
 
 The project scan runs only after a molab-only rule has matched, so ordinary commands cost nothing extra. When a block happens, the message says which signal applied.
 
-Words that only appear as arguments are allowed (for example `grep -rn ngrok src/`). So are SSH options after the remote host (`ssh host "ls -lR"`) and a malformed hook payload. The hook launcher (`hooks/guard.sh`) picks the first interpreter that is really Python 3.10+, skipping the Windows Store stubs. If Python or the guard script is missing, it warns and lets the call through.
+The guard reads a command the way the shell does: it splits it into simple commands at `;`, `&&`, `|`, `$(`, newlines and the like, and looks at the program each one runs. That program can carry a path (`./ngrok`, `C:\tools\ngrok.exe`), sit behind `sudo`, `timeout 5`, `nice`, `npx`, `uv run` or `Start-Process`, or be nested in `bash -c "..."`, `eval`, `pwsh -c` or `bash <<EOF`. Words that only appear as arguments, inside quotes or in heredoc bodies are allowed (`grep -rnE "foo|ngrok" src/`, a commit message that says "nohup is banned"). A command that names a kernel endpoint counts as calling it unless its program only searches or prints text (`grep`, `git`, `echo`, `cat`, ...): `grep -rn /api/kernel/interrupt` passes, while `curl`, `python -c` or a program the guard does not know is blocked. An SSH remote command (`ssh host "ls -R"`) is not a tunnel; options after the host (`ssh host -N -R ...`) still count.
+
+If the guard itself fails, it blocks the call only when it contains molab-sensitive text (a tunnel or detach command, `pkill`, `ssh`, a kernel endpoint, a scratchpad call, a token), with a `GUARD-ERROR` reason; any other call goes through with a "guard error" note on stderr, so one bug cannot block every tool call. A malformed payload, a missing guard script or a missing Python lets the call through. The hook launcher (`hooks/guard.sh`) picks the first interpreter that is really Python 3.10+, skipping the Windows Store stubs. Commands over 1 MB are parsed on their first megabyte; molab-sensitive text past that point blocks the call (`GUARD-LIMIT`).
 
 ## Watcher
 
@@ -161,6 +163,7 @@ python ~/.molab-compliance/skills/molab-compliance/scripts/audit_project.py <pat
 | 0 | clean, or only MEDIUM findings without `--strict` |
 | 1 | HIGH findings, or MEDIUM with `--strict` |
 | 2 | CRITICAL findings |
+| 64 | bad arguments or path |
 
 | Rule | Severity | Detects |
 | --- | --- | --- |
@@ -173,7 +176,7 @@ python ~/.molab-compliance/skills/molab-compliance/scripts/audit_project.py <pat
 | `KERNEL-RESTART` | HIGH | `/api/kernel/restart_session`, `/api/kernel/interrupt` |
 | `KERNEL-TIMED-EXEC` | HIGH | `while true` loops that sleep and run code in a kernel (`execute-code`, `marimo pair execute`, `ExecuteCellsCommand`, `run_cell`, `/api/kernel/run`, `/execute` or `/scratchpad/run`), directly, through a function defined in the same file, or through a shell variable holding such a command, even when the loop can exit. Status and file-API calls that only send a token are not flagged |
 | `WIN-CRLF` | HIGH | CRLF in `.sh`/`.bash`, or in `.py` files mentioning marimo/molab (data files are ignored) |
-| `WIN-PATHCONV` | HIGH | a `/marimo/...` path in shell commands without `MSYS_NO_PATHCONV=1` (not `~/src/marimo/` or URLs) |
+| `WIN-PATHCONV` | HIGH | a `/marimo/...` path argument in shell commands without `MSYS_NO_PATHCONV=1` (not `~/src/marimo/` or URLs) |
 | `WIN-NONASCII` | HIGH | non-ASCII in `.sh`/`.bash` or `execute-code*` files |
 | `PROC-PKILL-SELF` | HIGH | `pkill -f` in shell or Python |
 | `HF-SNAPSHOT` | HIGH | `snapshot_download(` |

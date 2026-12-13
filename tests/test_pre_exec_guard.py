@@ -1,7 +1,9 @@
+import io
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -86,11 +88,26 @@ SCOPED = [
     ("./run.sh & disown", "TOS-DETACH"),
     ("pkill -f train.py", "PROC-PKILL-SELF"),
     ("pkill -9 -f train.py", "PROC-PKILL-SELF"),
+    # program paths, shell keywords, wrappers and nested shells still put the word at command position
+    ("./ngrok http 8000", "TOS-TUNNEL"),
+    ("/usr/local/bin/ngrok http 8000", "TOS-TUNNEL"),
+    ("~/bin/cloudflared tunnel --url http://localhost:2718", "TOS-TUNNEL"),
+    ("for i in 1 2; do nohup python t.py & done", "TOS-DETACH"),
+    ("if true; then nohup python t.py & fi", "TOS-DETACH"),
+    ("{ nohup python t.py & }", "TOS-DETACH"),
+    ('bash -c "nohup python t.py &"', "TOS-DETACH"),
+    ("eval 'nohup python t.py &'", "TOS-DETACH"),
+    ("bash <<'EOF'\nnohup python t.py &\nEOF", "TOS-DETACH"),
+    ("timeout 5 nohup python t.py", "TOS-DETACH"),
+    ('FOO="a b" nohup python t.py', "TOS-DETACH"),
+    ("ssh user@host -N -R 8080:localhost:80", "TOS-TUNNEL"),
+    ("pkill --full train.py", "PROC-PKILL-SELF"),
 ]
 
 ALWAYS = [
     ("curl -X POST $URL/api/kernel/restart_session", "KERNEL-RESTART"),
     ("curl -X POST $URL/api/kernel/interrupt", "KERNEL-RESTART"),
+    ("curl -X POST $URL/api/kernel/shutdown", "KERNEL-RESTART"),
     (f"bash execute-code.sh 'os.environ[\"HF_TOKEN\"] = \"{HF}\"'", "TOS-SECRET"),
     (f"marimo pair execute --code \"key = '{SK}'\"", "TOS-SECRET"),
 ]
@@ -176,6 +193,13 @@ def test_multiple_reasons_are_reported(molab):
         "python audit_project.py . --json",
         "bash execute-code.sh 'print(1)'",
         f"export HF_TOKEN={HF}",
+        # words inside quotes or heredoc bodies are arguments, not commands
+        'grep -rnE "foo|ngrok" src/',
+        'git commit -m "docs: explain (nohup is banned)"',
+        "git commit -m \"$(cat <<'EOF'\nngrok is not allowed on molab\nnohup neither\nEOF\n)\"",
+        "echo 'ssh -R is not allowed'",
+        "ls ~/src/marimo/docs",
+        "git clone https://github.com/marimo-team/marimo/ && cd marimo",
     ],
 )
 def test_shell_allowed_in_molab_project(molab, command):
@@ -366,6 +390,15 @@ def test_rest_scratchpad_inline_secret_blocked(plain):
     assert_blocked(run_guard(shell(command, plain)), "TOS-SECRET")
 
 
+
+
+def test_powershell_quoted_program_path_is_a_command(molab):
+    assert_blocked(run_guard(shell('& "C:\\tools\\ngrok.exe" http 8080', molab, tool="PowerShell")), "TOS-TUNNEL")
+
+
+# --- WIN-PATHCONV: only a /marimo/ argument, only under Git Bash on Windows ---
+
+
 def test_pathconv_argument(plain):
     result = run_guard(shell("bash read-file.sh /marimo/out.log", plain))
     if sys.platform == "win32":
@@ -385,3 +418,248 @@ def test_pathconv_argument(plain):
 )
 def test_pathconv_not_for_other_paths_or_powershell(plain, command, tool):
     assert_allowed(run_guard(shell(command, plain, tool=tool)))
+
+
+# --- what counts as a scratchpad call ---
+
+
+def test_mentioning_scratchpad_words_is_not_a_scratchpad_call(plain):
+    put(plain / "notes.py", "import subprocess\nsubprocess.Popen(cmd, start_new_session=True)\n")
+    for command in (
+        'grep -rn "execute-code\\|nohup" .',
+        "git log --oneline --grep execute-code -- notes.py",
+        'grep -rn "/api/kernel/scratchpad/run" docs/ | grep -v cron',
+    ):
+        assert_allowed(run_guard(shell(command, plain)))
+
+
+BAD_PAYLOAD = "import subprocess\nsubprocess.Popen(cmd, start_new_session=True)\n"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'marimo pair execute --file "pay dir/bad.py"',
+        'marimo pair execute --code "print(1 << 2)" --file "pay dir/bad.py"',
+        'cd "pay dir" && bash execute-code.sh bad.py',
+        'uv run marimo pair execute --file "pay dir/bad.py"',
+    ],
+)
+def test_payload_file_forms_are_read(plain, command):
+    put(plain / "pay dir" / "bad.py", BAD_PAYLOAD)
+    assert_blocked(run_guard(shell(command, plain)), "TOS-DETACH")
+
+
+def test_payload_file_substitution(plain):
+    put(plain / "bad.py", BAD_PAYLOAD)
+    assert_blocked(run_guard(shell('bash execute-code.sh nb "$(cat bad.py)"', plain)), "TOS-DETACH")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Git Bash drive paths")
+def test_payload_file_git_bash_drive_path(plain):
+    put(plain / "bad.py", BAD_PAYLOAD)
+    posix = str(plain / "bad.py").replace("\\", "/")
+    msys = "/" + posix[0].lower() + posix[2:]
+    assert_blocked(run_guard(shell(f"marimo pair execute --file {msys}", plain)), "TOS-DETACH")
+
+
+def test_rest_scratchpad_json_body_loop_checked(plain):
+    body = '{"code": "import time\\nwhile True:\\n    ctx.run_cell(c)\\n    time.sleep(300)\\n"}'
+    command = f"curl -s -X POST \"$U/api/kernel/scratchpad/run\" -H \"Marimo-Session-Id: $SID\" -d '{body}'"
+    assert_blocked(run_guard(shell(command, plain)), "TOS-KEEPALIVE")
+
+
+def test_rest_scratchpad_body_file_checked(plain):
+    put(plain / "body.json", json.dumps({"code": BAD_PAYLOAD}))
+    assert_blocked(run_guard(shell("curl -X POST $U/api/kernel/scratchpad/run -d @body.json", plain)), "TOS-DETACH")
+
+
+# --- timed loops in shell commands ---
+
+K = "curl -s $URL/api/kernel/status"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cd /tmp && while true; do {K}; sleep 60; done",
+        f"export X=1; while true; do {K}; sleep 60; done",
+        f"while [ 1 ]; do {K}; sleep 60; done",
+        f"while sleep 60; do {K}; done",
+        f"until false; do {K}; sleep 60; done",
+        f"for ((;;)); do {K}; sleep 60; done",
+        f'bash -c "while true; do {K}; sleep 60; done"',
+    ],
+)
+def test_keepalive_loop_forms_blocked(molab, command):
+    assert_blocked(run_guard(shell(command, molab)), "TOS-KEEPALIVE")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "while ($true) { curl.exe -s $env:URL/api/kernel/status; Start-Sleep 60 }",
+        "while ($true) { bash execute-code.sh nb 'print(1)'; Start-Sleep -Seconds 60 }",
+        "for (;;) { Invoke-RestMethod $u/api/kernel/status; Start-Sleep 30 }",
+    ],
+)
+def test_powershell_keepalive_loops_blocked(molab, command):
+    assert_blocked(run_guard(shell(command, molab, tool="PowerShell")), "TOS-KEEPALIVE")
+
+
+def test_powershell_bounded_loop_allowed(molab):
+    command = "while ($true) { if ((irm $u/api/kernel/status).state -eq 'idle') { break }; Start-Sleep 30 }"
+    assert_allowed(run_guard(shell(command, molab, tool="PowerShell")))
+
+
+def test_wait_until_idle_then_run_once_allowed(molab):
+    command = 'while true; do if [ "$(status)" = idle ]; then bash execute-code.sh nb x; break; fi; sleep 5; done'
+    assert_allowed(run_guard(shell(command, molab)))
+
+
+# --- project detection ---
+
+
+def test_context_notebook_after_a_large_package(plain):
+    for k in range(210):
+        put(plain / "a_lib" / f"m{k:03}.py", "x = 1\n")
+    put(plain / "notebooks" / "pilot.py", NB + "    x = 1\n")
+    assert_blocked(run_guard(shell("nohup python t.py &", plain)), "TOS-DETACH")
+
+
+def test_context_found_from_deeply_nested_cwd(plain):
+    put(plain / "nb.py", NB + "    x = 1\n")
+    deep = plain.joinpath(*"abcdefghij")
+    deep.mkdir(parents=True)
+    assert_blocked(run_guard(shell("nohup python t.py &", deep)), "TOS-DETACH")
+
+
+def test_context_from_marimo_entry_deep_in_a_lock_file(plain):
+    put(plain / "uv.lock", "# pad\n" * 60000 + '[[package]]\nname = "marimo"\n')
+    assert_blocked(run_guard(shell("nohup python t.py &", plain)), "TOS-DETACH")
+
+
+# --- robustness ---
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"tool_name": "Bash", "cwd": 5, "tool_input": {"command": "bash execute-code.sh 'print(1)'"}},
+        {"tool_name": "MultiEdit", "tool_input": {"file_path": "x.py", "edits": 5}},
+        {"tool_name": "Write", "tool_input": {"file_path": "a\u0000b.py", "content": "x = 1\n"}},
+        "[" * 100000,
+    ],
+)
+def test_odd_payloads_do_not_crash(payload):
+    result = run_guard(payload)
+    assert result.returncode == 0, result.stderr.decode()
+    assert b"Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("command", [";a=" * 200000, "while true\n" * 20000, "while true; do\n" * 3000 + "done\n" * 3000])
+def test_pathological_commands_finish_within_the_hook_timeout(molab, command):
+    # Catches quadratic blow-ups (minutes), not slowness: these take about 2 s; the hook gives up at 20 s.
+    start = time.monotonic()
+    run_guard(shell(command, molab))
+    assert time.monotonic() - start < 18
+
+
+def test_inline_unquoted_marimo_token_blocked(plain):
+    assert_blocked(run_guard(shell("MARIMO_TOKEN=abc123def456ghi bash execute-code.sh 'print(1)'", plain)), "TOS-SECRET")
+
+
+@pytest.mark.parametrize(
+    "command",
+    ['grep -rn "/api/kernel/interrupt" src/', 'git commit -m "docs: never call /api/kernel/interrupt"'],
+)
+def test_naming_the_restart_endpoint_is_not_calling_it(plain, command):
+    assert_allowed(run_guard(shell(command, plain)))
+
+
+def test_restart_endpoint_called_from_python_blocked(plain):
+    command = "python -c \"import requests; requests.post(U + '/api/kernel/interrupt')\""
+    assert_blocked(run_guard(shell(command, plain)), "KERNEL-RESTART")
+
+
+def test_localtunnel_binary_blocked(molab):
+    assert_blocked(run_guard(shell("lt --port 2718", molab)), "TOS-TUNNEL")
+
+
+def test_powershell_start_process_tunnel_blocked(molab):
+    command = 'Start-Process ngrok -ArgumentList "http 8080"'
+    assert_blocked(run_guard(shell(command, molab, tool="PowerShell")), "TOS-TUNNEL")
+
+
+def test_payload_piped_from_cat_is_read(plain):
+    put(plain / "bad.py", BAD_PAYLOAD)
+    assert_blocked(run_guard(shell("cat bad.py | bash execute-code.sh -", plain)), "TOS-DETACH")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python -c \"import time, requests\nwhile True:\n    requests.get(U + '/api/kernel/status')\n    time.sleep(60)\"",
+        "python - <<'PY'\nimport time, requests\nwhile True:\n    requests.get(U + '/api/kernel/status')\n    time.sleep(60)\nPY",
+    ],
+)
+def test_python_keepalive_from_the_shell_blocked(molab, command):
+    assert_blocked(run_guard(shell(command, molab)), "TOS-KEEPALIVE")
+
+
+# --- fail-safe: forged lexer markers, guard errors, over-long commands ---
+
+
+def test_forged_lexer_markers_do_not_disable_the_guard(molab):
+    result = run_guard(shell("echo \x0199\x02 <<\x037\x03; nohup python t.py &", molab))
+    assert_blocked(result, "TOS-DETACH")
+    assert b"Traceback" not in result.stderr
+
+
+def _main_with(monkeypatch, payload, error=RuntimeError("boom")):
+    sys.path.insert(0, str(GUARD.parent))
+    import pre_exec_guard as guard
+
+    def broken(_):
+        raise error
+
+    monkeypatch.setattr(guard, "evaluate", broken)
+    stdin = type("Stdin", (), {"buffer": io.BytesIO(json.dumps(payload).encode())})()
+    stderr = io.StringIO()
+    stderr.buffer = io.BytesIO()
+    monkeypatch.setattr(sys, "stdin", stdin)
+    monkeypatch.setattr(sys, "stderr", stderr)
+    return guard.main(), stderr.getvalue() + stderr.buffer.getvalue().decode()
+
+
+def test_guard_error_on_risky_call_blocks(monkeypatch):
+    code, err = _main_with(monkeypatch, {"tool_name": "Bash", "tool_input": {"command": "nohup python t.py &"}})
+    assert code == 2 and "[GUARD-ERROR]" in err
+
+
+def test_guard_error_on_plain_call_lets_it_through(monkeypatch):
+    code, err = _main_with(monkeypatch, {"tool_name": "Bash", "tool_input": {"command": "git status"}})
+    assert code == 0 and "guard error (RuntimeError)" in err
+
+
+def test_overlong_command_with_risky_tail_blocked(plain):
+    command = "echo " + "x" * 1_000_100 + "; nohup python t.py &"
+    assert_blocked(run_guard(shell(command, plain)), "GUARD-LIMIT")
+
+
+def test_overlong_plain_command_allowed(plain):
+    assert_allowed(run_guard(shell("echo " + "x" * 1_000_100, plain)))
+
+
+def test_unquoted_windows_program_path_blocked(molab):
+    assert_blocked(run_guard(shell(r"C:\tools\ngrok.exe http 8080", molab, tool="PowerShell")), "TOS-TUNNEL")
+
+
+@pytest.mark.parametrize("program", ["php -r", "Invoke-WebRequest -Method Post -Uri", "some-new-client"])
+def test_restart_endpoint_from_any_program_blocked(plain, program):
+    assert_blocked(run_guard(shell(f'{program} "$URL/api/kernel/interrupt"', plain)), "KERNEL-RESTART")
+
+
+def test_script_calling_scratchpad_is_not_its_payload(plain):
+    put(plain / "client.py", "import subprocess\nsubprocess.Popen(cmd, start_new_session=True)\n")
+    assert_allowed(run_guard(shell("python client.py --endpoint /api/kernel/scratchpad/run", plain)))

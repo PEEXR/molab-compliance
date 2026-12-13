@@ -69,7 +69,7 @@ Before launching a run cell, uploading scripts, or sending a long payload:
 | HIGH (exit 1) | `KERNEL-RUNCELL`, `KERNEL-RESTART`, `KERNEL-TIMED-EXEC`, `WIN-CRLF`, `WIN-PATHCONV`, `WIN-NONASCII`, `PROC-PKILL-SELF`, `HF-SNAPSHOT` |
 | MEDIUM (exit 1 with `--strict`) | `PATH-RELATIVE`, `GIT-UNPINNED`, `RESUME-NO-BANK` |
 
-Options: `--json`, `--strict`, `--exclude GLOB` (repeatable), `--allow-tos-suppress`.
+Options: `--json`, `--strict`, `--exclude GLOB` (repeatable), `--allow-tos-suppress`. Exit 64 means bad arguments or a missing path, not findings.
 
 A false positive can be suppressed on its own line with `# molab-ok: RULE_ID`. `TOS-*` suppressions are ignored unless `--allow-tos-suppress` is passed. Only pass that flag when the user confirms the match is not a TOS issue (e.g. documentation text).
 
@@ -77,14 +77,14 @@ A false positive can be suppressed on its own line with `# molab-ok: RULE_ID`. `
 
 When installed as a plugin, `scripts/pre_exec_guard.py` runs before each `Bash`, `PowerShell`, `Monitor`, `Write`, `Edit` and `MultiEdit` call. It blocks (exit 2) on:
 - **everywhere:**
-  - kernel restart/interrupt calls
-  - under Git Bash on Windows, `/marimo/...` paths without `MSYS_NO_PATHCONV=1`
+  - kernel restart/interrupt/shutdown calls (a grep or commit message that names the endpoint is fine)
+  - under Git Bash on Windows, `/marimo/...` arguments without `MSYS_NO_PATHCONV=1`
   - secrets in scratchpad calls (`execute-code`, `marimo pair execute`, `POST /api/kernel/scratchpad/run`)
-  - detach, tunnel, alternative-UI, keep-alive and timed-exec patterns in the code a scratchpad call sends (inline, heredoc, or a `.py` file named on the command line)
+  - detach, tunnel, alternative-UI, keep-alive and timed-exec patterns in the code a scratchpad call sends (inline, heredoc, a JSON request body, or a `.py` file given as an argument or piped in)
   - CRLF written to shell scripts
   - hardcoded secrets in code
   - TOS patterns written into marimo notebooks
-- **only in molab projects:** tunnels, `ssh -R`, `nohup`/`crontab`/`setsid`/`disown`, `pkill -f`, and timed loops that keep a kernel alive or run code in one. A project counts as molab if any of these holds:
+- **only in molab projects:** tunnels, `ssh -R`, `nohup`/`crontab`/`setsid`/`disown`, `pkill -f`, and timed loops that keep a kernel alive or run code in one, wherever the command sits (after `&&`, in `bash -c "..."`, behind `sudo`/`timeout`, as `./ngrok`). Words inside quotes, heredoc bodies and arguments do not count. A project counts as molab if any of these holds:
   - the command mentions molab/marimo
   - the project or a parent folder has a `.molab` marker file or a manifest that depends on marimo
   - there's a marimo notebook in the repo root or one level down

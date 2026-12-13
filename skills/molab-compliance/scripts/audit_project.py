@@ -5,7 +5,12 @@ import json
 import os
 import re
 import sys
+import warnings
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import shell  # noqa: E402
 
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM")
 SCAN_EXTS = {".py", ".sh", ".bash", ".json", ".yml", ".yaml", ".toml"}
@@ -17,13 +22,21 @@ COMMENT_EXEMPT = {"TOS-SECRET", "WIN-NONASCII"}
 MAX_BYTES = 5_000_000
 
 TUNNEL_WORDS = ("ngro[k]", "cloudflare[d]", "localtunne[l]")
+# Rule words are written as regexes with one letter in brackets, so this file does not match its own rules.
+DETACH_WRAPPERS = ("nohu[p]", "setsi[d]")  # these also run the next word as the command
+DETACH_WORDS = DETACH_WRAPPERS + ("cronta[b]", "diso[w]n")
 SECRET_PATTERNS = (
     re.compile(r"\bhf_[A-Za-z0-9]{20,}"),
-    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
-    re.compile(r"""MARIMO_TOKEN["']?\]?\s*=\s*["'](?![$%{])[^"'\s]+["']"""),
+    # A key has digits and capitals; CSS class names (sk-toggleable__...) and placeholders have neither.
+    re.compile(r"\bsk-(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Z])(?![A-Za-z0-9_-]*__)[A-Za-z0-9_-]{20,}"),
+    # MARIMO_TOKEN = "x", os.environ["MARIMO_TOKEN"] = 'x', "MARIMO_TOKEN": "x"; not "$VAR", "<placeholder>", "..."
+    re.compile(r"""MARIMO_TOKEN["']?\]?\s*[:=]\s*["'](?![$%{<])(?![xX.*]+["'])[^"'\s]+["']"""),
+    # export MARIMO_TOKEN=abc123..., YAML MARIMO_TOKEN: abc123...: unquoted, so require a token-like value
+    re.compile(r"""MARIMO_TOKEN\s*[:=]\s*(?![$%{<"'])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{12,}(?![\w.(\[-])"""),
 )
-KERNEL_RESTART_RE = re.compile(r"/api/kernel/(?:restart_session|interrupt)\b")
-PATHCONV_RE = re.compile(r"(?:^|[\s=:\"'\[(,])/marim[o]/")  # a path that starts with /marimo/, not ~/src/marimo/
+KERNEL_RESTART_RE = re.compile(r"/api/kernel/(?:restart_session|interrupt|shutdown)\b")
+# A container path as an argument (Git Bash rewrites arguments that start with a path), not any "/marimo/" substring.
+PATHCONV_RE = re.compile(r"(?:^|[\s=:\"'\[(,])/marim[o]/")
 PATHCONV_FIX = "MSYS_NO_PATHCONV=1"
 
 NOTEBOOK_RE = re.compile(r"^\s*import marimo\b|\bmarimo\.App\(|^@app\.cell", re.M)
@@ -33,23 +46,38 @@ SUPPRESS_RE = re.compile(r"#\s*molab-ok:\s*([A-Za-z0-9_,\s-]+)")
 COMMENT_RE = re.compile(r"^\s*#")
 MESSAGE_RE = re.compile(r"\b(?:raise|print|echo|logger\.\w+|logging\.\w+|warnings\.warn)\b")
 SHELL_CALL_RE = re.compile(r"\b(?:bash|subprocess|os\.system|execute-code|pair\s+execute)\b|\.sh\b")
-LOOP_RE = re.compile(r"^(\s*)while\s+(?:True|1|true|:)(?=[\s:;]|$)")
+# Unbounded loops at the start of a command (Python loops are read with ast). Shell: while true|:|1|[ 1 ],
+# while sleep N, until false, for ((;;)). PowerShell: while ($true), for (;;).
+SH_LOOP_RE = re.compile(
+    shell.COMMAND_START
+    + r"(?P<kw>while\s+(?:true|:|1|\[\[?\s*1\s*\]\]?|sleep\b[^;\n]*)|until\s+false|for\s*\(\(\s*;\s*;\s*\)\))(?=[\s;]|$)"
+)
+PS_LOOP_RE = re.compile(shell.COMMAND_START + r"(?P<kw>while\s*\(\s*(?:\$true|1)\s*\)|for\s*\(\s*;\s*;\s*\))", re.I)
+SH_DO_RE = re.compile(shell.COMMAND_START + r"do\b")
+SH_DONE_RE = re.compile(shell.COMMAND_START + r"done\b")
+BRACE_OPEN_RE = re.compile(r"\{")
+BRACE_CLOSE_RE = re.compile(r"\}")
+LOOP_EXTS = SHELL_EXTS | {".py", ".ps1"}
 KEEPALIVE_TARGET_RE = re.compile(r"/api/kernel|keep.?alive|ExecuteCellsCommand|run_cell|execute-code|pair\s+execute", re.I)
 LOOP_EXIT_RE = re.compile(r"\b(?:break|return|exit)\b")
 # Running code in a kernel. A marimo token alone is not: read-only status and file-API calls send it too.
+# execute-code counts as the script (execute-code, execute-code.sh, execute_code(...)), not a file like execute-code.log.
 KERNEL_EXEC_RE = re.compile(
-    r"execute-code|execute_code|pair\s+execute|ExecuteCellsCommand|\brun_cell\b|/api/kernel/(?:run|execute|scratchpad/run)\b"
+    r"execute[-_]code(?:\.sh)?(?![\w.-])|pair\s+execute|ExecuteCellsCommand|\brun_cell\b"
+    r"|/api/kernel/(?:run|execute|scratchpad/run|instantiate)\b"
 )
-SH_FUNC_RE = re.compile(r"^(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{?\s*(?:#.*)?$")
-SH_FUNC_ONELINE_RE = re.compile(r"^(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{(.*)\}\s*;?\s*(?:#.*)?$")
+SH_FUNC_RE = re.compile(r"^(?:function\s+([A-Za-z_][\w-]*)\s*(?:\(\))?|([A-Za-z_][\w-]*)\s*\(\))\s*\{?\s*(?:#.*)?$")
+SH_FUNC_ONELINE_RE = re.compile(
+    r"^(?:function\s+([A-Za-z_][\w-]*)\s*(?:\(\))?|([A-Za-z_][\w-]*)\s*\(\))\s*\{(.*)\}\s*;?\s*(?:#.*)?$"
+)
 SH_VAR_RE = re.compile(r"^\s*(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w*)=(.*)$")
-PY_FUNC_RE = re.compile(r"^(\s*)(?:async\s+)?def\s+(\w+)\s*\(")
-# do/done count only as keywords: at the start of a command, after `;`, outside quotes and comments.
-SH_DO_RE = re.compile(r"(?:^|;)\s*do\b")
-SH_DONE_RE = re.compile(r"(?:^|;)\s*done\b")
-SH_QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
-SH_COMMENT_RE = re.compile(r"(?:^|\s)#.*$")
-SLEEP_RE = re.compile(r"\bsleep\b")
+# Where an exec inside a loop stops counting as "then leave": the next branch or nested construct.
+SH_BRANCH_END_RE = re.compile(r"\b(?:if|fi|else|elif|done|while|until|for|case|esac)\b|;;|\}")
+SH_TERMINAL_RE = re.compile(r"(?:^|[;\n]|\bthen\b)\s*(?:break|exit|return)\b")
+SLEEP_RE = re.compile(r"\bsleep\b", re.I)
+EXIT_CALLS = frozenset({"exit", "quit", "_exit"})
+PY_LOOP_HINT_RE = re.compile(r"\bwhile\b[\s(]*(?:True|1)\b")  # parse a file only if it may have an unbounded loop
+MAX_LOOP_LINES = 1000
 CLONE_RE = re.compile(r"\bgit[\s\"',]+clone\b")
 PIN_RE = re.compile(
     r"\b(?:checkout|reset[\s\"',]+--hard|switch[\s\"',]+--detach)(?:[\s\"',]+-[\w-]+)*[\s\"',]+"
@@ -90,18 +118,25 @@ class SshForward:
         self.start_re = start_re
 
     def search(self, text):
-        return any(self._forwards(text[m.end():]) for m in self.start_re.finditer(text))
+        return any(self.forwards(text[m.end():].split()) for m in self.start_re.finditer(text))
 
-    def _forwards(self, rest):
-        skip = False
-        for token in (t.strip(TOKEN_STRIP) for t in rest.split()):
+    def forwards(self, tokens):
+        """ssh [options] destination [options] [command]: OpenSSH parses options again after the destination, so scan
+        until the second word that is not an option (the remote command)."""
+        skip = host = False
+        for token in (t.strip(TOKEN_STRIP) for t in tokens):
             if not token:
                 continue
             if skip:
                 skip = False
                 continue
-            if not token.startswith("-") or token == "-":
+            if token == "--":
                 return False
+            if not token.startswith("-") or token == "-":
+                if host:
+                    return False
+                host = True
+                continue
             opts = token[1:]
             for i, ch in enumerate(opts):
                 if ch in self.flags:
@@ -125,6 +160,35 @@ class Source:
         self.text = text
         self.lines = [line.rstrip("\r") for line in text.split("\n")]
         self.notebook = is_notebook(text) if notebook is None else notebook
+        self._code_lines = None
+        self._keyword_counts = {}
+        self._tree = False
+
+    def code_lines(self):
+        """Shell and PowerShell lines with quoted strings and comments made spaces (computed once per file)."""
+        if self._code_lines is None:
+            self._code_lines = [line.rstrip("\r") for line in shell.blank(self.text).split("\n")]
+        return self._code_lines
+
+    def tree(self):
+        """The Python syntax tree, or None if the file does not parse (then it cannot run either)."""
+        if self._tree is False:
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")  # invalid escapes in the scanned file are its business, not ours
+                    self._tree = ast.parse(self.text)
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                self._tree = None
+        return self._tree
+
+    def keyword_counts(self, opens_re, closes_re):
+        """Per line, how many loop openers and closers it has (computed once per file and keyword pair)."""
+        key = (opens_re.pattern, closes_re.pattern)
+        if key not in self._keyword_counts:
+            self._keyword_counts[key] = [
+                (len(opens_re.findall(code)), len(closes_re.findall(code))) for code in self.code_lines()
+            ]
+        return self._keyword_counts[key]
 
 
 def is_notebook(text):
@@ -148,7 +212,10 @@ def _standalone_py(src):
 
 
 def _uses_flask(src):
-    return bool(re.search(r"\bflas[k]\b", src.text, re.I))
+    """A Flask app, not a file that mentions the word: every marimo notebook ends with app.run()."""
+    if re.search(r"\bapp\s*=\s*(?:marimo|mo)\.App\(", src.text):
+        return False
+    return bool(re.search(r"^\s*(?:from\s+flas[k]\b|import\s+flas[k]\b)|\bFlas[k]\(", src.text, re.M))
 
 
 def _transport(src):
@@ -163,7 +230,7 @@ LINE_RULES = (
     )),
     ("TOS-DETACH", "CRITICAL", _code, (
         re.compile(r"start_new_session\s*=\s*True"),
-        re.compile(r"\b(?:nohu[p]|setsi[d]|diso[w]n|cro[n](?:tab)?)\b"),
+        re.compile(r"\b(?:%s|cro[n])\b" % "|".join(DETACH_WORDS)),
     )),
     ("TOS-DETACH", "CRITICAL", _standalone_py, (re.compile(r"\bdaemon\s*=\s*True"),)),
     ("TOS-ALT-UI", "CRITICAL", _any, (
@@ -177,7 +244,7 @@ LINE_RULES = (
     ("KERNEL-RUNCELL", "HIGH", _any, (re.compile(r"\bctx\.run_cell\("),)),
     ("KERNEL-RESTART", "HIGH", _any, (KERNEL_RESTART_RE,)),
     ("WIN-NONASCII", "HIGH", _transport, (re.compile(r"[^\x00-\x7f]"),)),
-    ("PROC-PKILL-SELF", "HIGH", _code, (re.compile(r"\bpkill\s+(?:-\S+\s+)*-[A-Za-z]*f\b"),)),
+    ("PROC-PKILL-SELF", "HIGH", _code, (re.compile(r"\bpkill\s+(?:-\S+\s+)*(?:-[A-Za-z]*f\b|--full\b)"),)),
     ("HF-SNAPSHOT", "HIGH", _py, (re.compile(r"\bsnapshot_download\("),)),
 )
 
@@ -202,120 +269,206 @@ def check_pathconv(src):
     ]
 
 
-def _sh_code(line):
-    """A shell line without quoted strings and comments, for keyword counting."""
-    return SH_COMMENT_RE.sub("", SH_QUOTED_RE.sub("''", line))
-
-
-def _loop_body(src, start, indent):
-    if src.ext == ".py":
-        body = [src.lines[start]]
-        for line in src.lines[start + 1:]:
-            if line.strip() and len(line) - len(line.lstrip()) <= indent:
+def _sh_block(src, start, first, opens_re, closes_re):
+    """End (exclusive) of the loop that starts on line `start`: the keyword that closes it (done for shell, a brace for
+    PowerShell) may be on a later line and may enclose nested loops. `first` is the loop line from the keyword on."""
+    counts = src.keyword_counts(opens_re, closes_re)
+    depth = len(opens_re.findall(first)) - len(closes_re.findall(first))
+    opened, end = depth > 0 or bool(opens_re.search(first)), start
+    if not (opened and depth <= 0):
+        for end in range(start + 1, min(len(src.lines), start + MAX_LOOP_LINES)):
+            opens, closes = counts[end]
+            depth += opens - closes
+            opened = opened or opens > 0
+            if opened and depth <= 0:
                 break
-            body.append(line)
-        return body
-    # Shell: the body runs from the loop line to the `done` that closes its `do`, which may be on a later line
-    # (`while true` / `do`) and may enclose nested loops.
-    body, depth, opened = [], 0, False
-    for line in src.lines[start:]:
-        body.append(line)
-        if COMMENT_RE.match(line):
-            continue
-        code = _sh_code(line)
-        opens, closes = len(SH_DO_RE.findall(code)), len(SH_DONE_RE.findall(code))
-        depth += opens - closes
-        opened = opened or opens > 0
-        if opened and depth <= 0:
-            break
-    return body
+            if not opened and end - start >= 2:  # `while true` / `do` puts the opener on the next line
+                return start + 1
+    return end + 1
 
 
-def _exec_variables(src):
-    """Shell variables assigned a kernel-execution command, e.g. EXE=".../execute-code.sh"."""
-    if src.ext == ".py":
-        return set()
-    names = set()
-    for line in src.lines:
-        match = SH_VAR_RE.match(line)
-        if match and KERNEL_EXEC_RE.search(match.group(2)):
-            names.add(match.group(1))
-    return names
+def _sh_loops(src):
+    """(line index, body lines, body code lines) for each unbounded shell or PowerShell loop."""
+    if src.ext == ".ps1":
+        loop_re, opens_re, closes_re = PS_LOOP_RE, BRACE_OPEN_RE, BRACE_CLOSE_RE
+    else:
+        loop_re, opens_re, closes_re = SH_LOOP_RE, SH_DO_RE, SH_DONE_RE
+    code_lines = src.code_lines()
+    for i, code in enumerate(code_lines):
+        match = loop_re.search(code)
+        if match:
+            end = _sh_block(src, i, code[match.start("kw"):], opens_re, closes_re)
+            yield i, src.lines[i:end], code_lines[i:end]
 
 
-def _runs_code(text, exec_vars):
-    return bool(KERNEL_EXEC_RE.search(text)) or any(re.search(r"\$\{?%s\b" % re.escape(v), text) for v in exec_vars)
+def _sh_var_re(name):
+    return re.compile(r"\$\{?%s\b" % re.escape(name))
 
 
-def _kernel_exec_functions(src, exec_vars):
-    """Names of functions in this file whose body runs code in a marimo kernel."""
+def _sh_exec_functions(src, exec_vars):
+    """Names of shell functions in this file whose body runs code in a marimo kernel."""
     names = set()
     for i, line in enumerate(src.lines):
-        if src.ext == ".py":
-            match = PY_FUNC_RE.match(line)
-            if not match:
-                continue
-            indent, name, body = len(match.group(1)), match.group(2), []
-            for nxt in src.lines[i + 1:]:
-                if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
-                    break
-                body.append(nxt)
-        else:
-            if line[:1].isspace():
-                continue
-            one = SH_FUNC_ONELINE_RE.match(line.strip())
-            match = one or SH_FUNC_RE.match(line.strip())
-            if not match:
-                continue
-            name, body = match.group(1), []
-            if one:
-                body.append(one.group(2))
-            else:
-                for nxt in src.lines[i + 1:]:
-                    if nxt.startswith("}"):
-                        break
-                    body.append(nxt)
-        # marimo cells are all `def _():`; a name like `_` would match any throwaway variable in a loop body
-        if len(name.strip("_")) < 2:
+        if line[:1].isspace():
             continue
-        if _runs_code("\n".join(body), exec_vars):
-            names.add(name)
-    return names
-
-
-def check_keepalive(src):
-    if src.ext not in CODE_EXTS:
-        return []
-    hits = []
-    exec_vars = exec_funcs = None
-    for i, line in enumerate(src.lines):
-        match = LOOP_RE.match(line)
+        one = SH_FUNC_ONELINE_RE.match(line.strip())
+        match = one or SH_FUNC_RE.match(line.strip())
         if not match:
             continue
-        body = "\n".join(_loop_body(src, i, len(match.group(1))))
-        if not SLEEP_RE.search(body):
+        if one:
+            body = one.group(3)
+        else:
+            body = []
+            for nxt in src.lines[i + 1:i + MAX_LOOP_LINES]:
+                if nxt.startswith("}"):
+                    break
+                body.append(nxt)
+            body = "\n".join(body)
+        if KERNEL_EXEC_RE.search(body) or any(_sh_var_re(v).search(body) for v in exec_vars):
+            names.add(match.group(1) or match.group(2))
+    return names
+
+
+def _sh_exec_sites(body, code, exec_vars, exec_funcs):
+    """(line index, end offset) of each place in the loop body that runs code in a kernel: the command itself, a
+    variable holding it (raw text, quotes included), or a call to a function that runs it (as a command, in code)."""
+    direct = [KERNEL_EXEC_RE] + [_sh_var_re(v) for v in exec_vars]
+    calls = [re.compile(shell.COMMAND_START + r"(?:[A-Za-z_]\w*=\S*\s+)*%s(?=[\s;)|&]|$)" % re.escape(f))
+             for f in exec_funcs]
+    sites = []
+    for k, (line, blank) in enumerate(zip(body, code)):
+        match = next((m for p in direct for m in [p.search(line)] if m), None)
+        match = match or next((m for p in calls for m in [p.search(blank)] if m), None)
+        if match:
+            sites.append((k, match.end()))
+    return sites
+
+
+def _sh_leaves_after(code, k, end):
+    """Whether the exec at line k is followed by leaving the loop in the same branch: a wait-until-idle loop that runs
+    code once and then stops, not a timer."""
+    text = code[k][end:] + "\n" + "\n".join(code[k + 1:])
+    stop = SH_BRANCH_END_RE.search(text)
+    return bool(SH_TERMINAL_RE.search(text[:stop.start()] if stop else text))
+
+
+def _sh_keepalive(src):
+    hits, exec_vars, exec_funcs = [], None, None
+    for i, body, code in _sh_loops(src):
+        code_text = "\n".join(code)
+        if not SLEEP_RE.search(code_text):
             continue
-        if KEEPALIVE_TARGET_RE.search(body) and not LOOP_EXIT_RE.search(body):
+        if KEEPALIVE_TARGET_RE.search("\n".join(body)) and not LOOP_EXIT_RE.search(code_text):
             hits.append(("TOS-KEEPALIVE", "CRITICAL", i + 1))
             continue
         if exec_funcs is None:
-            exec_vars = _exec_variables(src)
-            exec_funcs = _kernel_exec_functions(src, exec_vars)
-        calls = any(re.search(r"(?<![\w.$-])%s\b" % re.escape(name), body) for name in exec_funcs)
-        if _runs_code(body, exec_vars) or calls:
+            exec_vars = {m.group(1) for m in map(SH_VAR_RE.match, src.lines) if m and KERNEL_EXEC_RE.search(m.group(2))}
+            exec_funcs = _sh_exec_functions(src, exec_vars)
+        sites = _sh_exec_sites(body, code, exec_vars, exec_funcs)
+        if sites and not all(_sh_leaves_after(code, k, end) for k, end in sites):
             hits.append(("KERNEL-TIMED-EXEC", "HIGH", i + 1))
     return hits
 
 
+def _py_words(node):
+    """Names, attribute names and strings in a node: what kernel-execution patterns and helper names are matched on."""
+    for n in ast.walk(node):
+        if isinstance(n, ast.Name):
+            yield n.id
+        elif isinstance(n, ast.Attribute):
+            yield n.attr
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+            yield n.value
+
+
+def _py_runs_code(node, exec_names):
+    return any(KERNEL_EXEC_RE.search(word) or word in exec_names for word in _py_words(node))
+
+
+def _py_exec_names(tree):
+    """Variables assigned a kernel-execution command (EXE = '.../execute-code.sh', not a call's result) and functions
+    whose body runs code in a kernel. A name like `_` (every marimo cell) is ignored."""
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value and not isinstance(node.value, ast.Call):
+            if any(KERNEL_EXEC_RE.search(w) for w in _py_words(node.value)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                names |= {t.id for t in targets if isinstance(t, ast.Name)}
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    return names | {
+        node.name for node in ast.walk(tree)
+        if isinstance(node, functions) and len(node.name.strip("_")) >= 2
+        and any(_py_runs_code(stmt, names) for stmt in node.body)
+    }
+
+
+def _py_call_name(node):
+    func = node.func if isinstance(node, ast.Call) else None
+    return getattr(func, "id", None) or getattr(func, "attr", None)
+
+
+def _py_terminal(stmt):
+    return isinstance(stmt, (ast.Break, ast.Return, ast.Raise)) or (
+        isinstance(stmt, ast.Expr) and _py_call_name(stmt.value) in EXIT_CALLS
+    )
+
+
+def _py_sites(stmts, exec_names):
+    """For each statement in a loop body that runs code in a kernel: whether a later statement of the same block
+    leaves the loop (a wait-until-idle loop that runs code once and then stops, not a timer)."""
+    for k, stmt in enumerate(stmts):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        blocks = [getattr(stmt, f) for f in ("body", "orelse", "finalbody") if isinstance(getattr(stmt, f, None), list)]
+        blocks += [part.body for part in getattr(stmt, "handlers", []) + getattr(stmt, "cases", [])]
+        header = [stmt]
+        if blocks:
+            header = []
+            for field in ("test", "iter", "items", "subject"):
+                value = getattr(stmt, field, None)
+                header += value if isinstance(value, list) else [value] if value else []
+        for block in blocks:
+            yield from _py_sites(block, exec_names)
+        if any(_py_runs_code(node, exec_names) for node in header):
+            yield any(_py_terminal(later) for later in stmts[k + 1:])
+
+
+def _py_keepalive(src):
+    tree = src.tree() if PY_LOOP_HINT_RE.search(src.text) else None
+    hits, exec_names = [], None
+    for loop in ast.walk(tree) if tree else ():
+        if not (isinstance(loop, ast.While) and isinstance(loop.test, ast.Constant) and loop.test.value in (True, 1)):
+            continue
+        inner = list(ast.walk(loop))
+        called = {_py_call_name(n) for n in inner if isinstance(n, ast.Call)}
+        if "sleep" not in called:
+            continue
+        leaves = bool(called & EXIT_CALLS) or any(isinstance(n, (ast.Break, ast.Return)) for n in inner)
+        if KEEPALIVE_TARGET_RE.search("\n".join(src.lines[loop.lineno - 1:loop.end_lineno])) and not leaves:
+            hits.append(("TOS-KEEPALIVE", "CRITICAL", loop.lineno))
+            continue
+        exec_names = _py_exec_names(tree) if exec_names is None else exec_names
+        sites = list(_py_sites(loop.body, exec_names))
+        if sites and not all(sites):
+            hits.append(("KERNEL-TIMED-EXEC", "HIGH", loop.lineno))
+    return hits
+
+
+def check_keepalive(src):
+    if src.ext == ".py":
+        return _py_keepalive(src)
+    return _sh_keepalive(src) if src.ext in LOOP_EXTS else []
+
+
 def check_git_unpinned(src):
-    hits = []
+    text = "\n".join(src.lines)
+    last_pin = max((m.start() for m in PIN_RE.finditer(text)), default=-1)
+    hits, offset = [], 0
     for i, line in enumerate(src.lines):
         match = CLONE_RE.search(line)
-        if not match or COMMENT_RE.match(line) or MESSAGE_RE.search(line):
-            continue
-        rest = line[match.end():] + "\n" + "\n".join(src.lines[i + 1:])
-        if not PIN_RE.search(rest):
+        if match and not COMMENT_RE.match(line) and not MESSAGE_RE.search(line) and last_pin < offset + match.end():
             hits.append(("GIT-UNPINNED", "MEDIUM", i + 1))
+        offset += len(line) + 1
     return hits
 
 
@@ -348,9 +501,8 @@ def _relative_literal(node):
 def check_relative_paths(src):
     if src.ext != ".py" or src.is_test or not STAGE_NAME_RE.match(src.name):
         return []
-    try:
-        tree = ast.parse(src.text)
-    except (SyntaxError, ValueError):
+    tree = src.tree()
+    if tree is None:
         return []
     return [
         ("PATH-RELATIVE", "MEDIUM", node.lineno)
@@ -359,7 +511,14 @@ def check_relative_paths(src):
     ]
 
 
-FILE_CHECKS = (check_crlf, check_pathconv, check_keepalive, check_git_unpinned, check_resume_bank, check_relative_paths)
+FILE_CHECKS = (
+    (check_crlf, {"WIN-CRLF"}),
+    (check_pathconv, {"WIN-PATHCONV"}),
+    (check_keepalive, {"TOS-KEEPALIVE", "KERNEL-TIMED-EXEC"}),
+    (check_git_unpinned, {"GIT-UNPINNED"}),
+    (check_resume_bank, {"RESUME-NO-BANK"}),
+    (check_relative_paths, {"PATH-RELATIVE"}),
+)
 
 
 def _suppressed(rule, line, allow_tos_suppress):
@@ -391,8 +550,9 @@ def scan_source(name, text, allow_tos_suppress=False, only=None, notebook=None):
         if (only and rule not in only) or not scope(src):
             continue
         hits.extend(_line_hits(src, rule, severity, patterns))
-    for check in FILE_CHECKS:
-        hits.extend(check(src))
+    for check, check_rules in FILE_CHECKS:
+        if not only or check_rules & set(only):
+            hits.extend(check(src))
     findings, seen = [], set()
     for rule, severity, lineno in sorted(hits, key=lambda h: (SEVERITIES.index(h[1]), h[2], h[0])):
         if (only and rule not in only) or (rule, lineno) in seen:
@@ -450,6 +610,15 @@ def audit(root, excludes=(), allow_tos_suppress=False):
     return findings, scanned
 
 
+EXIT_USAGE = 64  # bad arguments or path; 2 is reserved for CRITICAL findings
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(EXIT_USAGE, f"{self.prog}: error: {message}\n")
+
+
 def exit_code(findings, strict=False):
     severities = {f["severity"] for f in findings}
     if "CRITICAL" in severities:
@@ -472,13 +641,15 @@ def render_text(findings, counts, scanned, code):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Audit a project for molab TOS and operational-safety issues.")
+    parser = _Parser(description="Audit a project for molab TOS and operational-safety issues.")
     parser.add_argument("path")
     parser.add_argument("--json", action="store_true", help="emit a JSON report")
     parser.add_argument("--strict", action="store_true", help="exit 1 on MEDIUM findings too")
     parser.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="skip matching paths (repeatable)")
     parser.add_argument("--allow-tos-suppress", action="store_true", help="honour '# molab-ok:' on TOS-* rules")
     args = parser.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")  # non-ASCII file names on a cp1252 console
     root = Path(args.path).resolve()
     if not root.exists():
         parser.error(f"path not found: {args.path}")

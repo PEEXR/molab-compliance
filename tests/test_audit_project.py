@@ -1,6 +1,8 @@
 import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -151,7 +153,6 @@ NEGATIVES = [
     ("WIN-PATHCONV", "a.sh", "export MSYS_NO_PATHCONV=1\nbash read-file.sh /marimo/out.log\n"),
     ("WIN-PATHCONV", "b.sh", "MSYS_NO_PATHCONV=1 bash read-file.sh /marimo/out.log\n"),
     ("WIN-PATHCONV", "a.py", "LOG = '/marimo/out.log'\n"),
-    ("WIN-PATHCONV", "clone.sh", "git clone https://github.com/marimo-team/marimo/\nls ~/src/marimo/docs\n"),
     ("WIN-NONASCII", "a.py", "print('\u2713')\n"),
     ("WIN-NONASCII", "a.sh", "echo done\n"),
     ("PROC-PKILL-SELF", "a.sh", 'kill "$(cat run.pid)"\n'),
@@ -353,7 +354,7 @@ def test_cli_allow_tos_suppress_flag(project):
 
 def test_cli_missing_path_errors(project):
     result = run_audit(str(project / "nope"), cwd=Path.cwd())
-    assert result.returncode == 2
+    assert result.returncode == 64  # not 2, which means CRITICAL findings
     assert "path not found" in result.stderr
 
 
@@ -374,3 +375,83 @@ def test_repo_has_no_crlf_in_scripts():
 def test_nested_shell_loop_body_reaches_the_outer_done():
     text = "while true; do\n  for f in a b; do\n    echo $f\n  done\n  bash execute-code.sh x.py || exit 1\n  sleep 60\ndone\n"
     assert "KERNEL-TIMED-EXEC" in rules("loop.sh", text)
+
+
+# --- audit findings: loop forms, Flask, secrets, output ---
+
+AUDIT_POSITIVES = [
+    ("TOS-KEEPALIVE", "paren.py", "while(True):\n    requests.get(URL + '/api/kernel/status')\n    time.sleep(60)\n"),
+    ("TOS-KEEPALIVE", "quoted_exit.sh", "while true; do curl $U/api/kernel/status; echo 'no exit'; sleep 60; done\n"),
+    ("TOS-KEEPALIVE", "after_cd.sh", "cd /tmp && while true; do curl -s $U/api/kernel/status; sleep 60; done\n"),
+    ("KERNEL-TIMED-EXEC", "multiline_def.py",
+     "def push(\n    code,\n):\n    requests.post(URL + '/api/kernel/execute', json={'code': code})\n\n"
+     "while True:\n    push('x')\n    time.sleep(60)\n"),
+    ("KERNEL-TIMED-EXEC", "method.py",
+     "class W:\n    def push(self, c):\n        requests.post(URL + '/api/kernel/execute', json={'code': c})\n\n"
+     "    def loop(self):\n        while True:\n            self.push('x')\n            time.sleep(60)\n"),
+    ("KERNEL-TIMED-EXEC", "function_keyword.sh",
+     'function push {\n  bash execute-code.sh "$1"\n}\nwhile true; do\n  push x.py || exit 1\n  sleep 60\ndone\n'),
+    ("KERNEL-TIMED-EXEC", "dedented_string.py",
+     "while True:\n    code = '''\nx = 1\n'''\n    requests.post(URL + '/api/kernel/execute', json={'code': code})\n"
+     "    if finished():\n        break\n    time.sleep(60)\n"),
+    ("KERNEL-TIMED-EXEC", "py_exec_var.py",
+     "EXE = '/opt/skills/execute-code.sh'\nwhile True:\n    subprocess.run(['bash', EXE, 'job.py'])\n"
+     "    if finished():\n        break\n    time.sleep(60)\n"),
+    ("TOS-SECRET", "tok.sh", "export MARIMO_TOKEN=abcdef0123456789abcdef\n"),
+    ("TOS-SECRET", "tok.json", '{"MARIMO_TOKEN": "abc123def456"}\n'),
+    ("TOS-SECRET", "tok.yml", "env:\n  MARIMO_TOKEN: abcdef0123456789\n"),
+    ("PROC-PKILL-SELF", "kill2.sh", "pkill --full train.py\n"),
+    ("TOS-TUNNEL", "fwd6.sh", "ssh user@host -N -R 8080:localhost:80\n"),
+]
+
+AUDIT_NEGATIVES = [
+    ("TOS-ALT-UI", "nb_flask.py",
+     NB + '    mo.md("Unlike Flask, marimo is reactive")\n\nif __name__ == "__main__":\n    app.run()\n'),
+    ("TOS-KEEPALIVE", "bg_done.sh", "while true; do sleep 1 & done\nwait\nbash execute-code.sh nb x\n"),
+    ("KERNEL-TIMED-EXEC", "log_var.sh", "LOG=/tmp/execute-code.log\nwhile true; do\n  date >> $LOG\n  sleep 60\ndone\n"),
+    ("KERNEL-TIMED-EXEC", "uv_run.sh",
+     'run() { bash execute-code.sh "$1"; }\nwhile true; do\n  uv run check.py && break\n  sleep 60\ndone\n'),
+    ("KERNEL-TIMED-EXEC", "wait_then_run_once.sh",
+     'while true; do if [ "$(status)" = idle ]; then bash execute-code.sh nb x; break; fi; sleep 5; done\n'),
+    ("KERNEL-TIMED-EXEC", "wait_then_run_once.py",
+     "while True:\n    if status() == 'idle':\n        requests.post(URL + '/api/kernel/execute', json={'code': c})\n"
+     "        break\n    time.sleep(5)\n"),
+    ("TOS-SECRET", "sklearn.py", 'CSS = ".sk-toggleable__label-arrow:before {content: x}"\n'),
+    ("TOS-SECRET", "placeholder.py", 'api_key = "sk-your-api-key-goes-here-xxxx"\n'),
+    ("TOS-SECRET", "placeholder2.py", 'MARIMO_TOKEN = "<your-token>"\n'),
+    ("TOS-SECRET", "placeholder3.py", 'MARIMO_TOKEN = "..."\n'),
+    ("TOS-SECRET", "env_name.sh", "export MARIMO_TOKEN=$TOKEN\n"),
+    ("WIN-PATHCONV", "clone.sh", "git clone https://github.com/marimo-team/marimo/\nls ~/src/marimo/docs\n"),
+]
+
+
+@pytest.mark.parametrize("rule,name,text", AUDIT_POSITIVES)
+def test_audit_finding_positive(rule, name, text):
+    assert rule in rules(name, text)
+
+
+@pytest.mark.parametrize("rule,name,text", AUDIT_NEGATIVES)
+def test_audit_finding_negative(rule, name, text):
+    assert rule not in rules(name, text)
+
+
+def test_flask_app_still_flagged_next_to_marimo_mention():
+    assert "TOS-ALT-UI" in rules("web2.py", "# not marimo\nfrom flask import Flask\napp = Flask(__name__)\napp.run()\n")
+
+
+def test_cli_non_ascii_file_name_on_cp1252_console(project):
+    (project / "uni").mkdir()
+    put(project / "uni" / "\u65e5\u672c.py", "ctx.run_cell(x)\n")
+    result = subprocess.run(
+        [sys.executable, str(AUDIT), str(project / "uni")],
+        capture_output=True, env=dict(os.environ, PYTHONIOENCODING="cp1252"),
+    )
+    assert result.returncode == 1, result.stderr.decode(errors="replace")
+    assert b"Traceback" not in result.stderr
+
+
+def test_large_file_with_many_clones_is_not_quadratic():
+    # This took minutes when each clone rescanned the rest of the file; it now takes well under a second.
+    start = time.monotonic()
+    rules("setup.sh", "bash execute-code.sh x\n" + "git clone x\n" * 5000)
+    assert time.monotonic() - start < 15
