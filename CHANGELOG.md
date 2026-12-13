@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **`KERNEL-TIMED-EXEC` (HIGH):** a `while true` loop that sleeps and runs code in a marimo kernel, directly or through a function defined in the same file (shell or Python), even when the loop has an exit. `TOS-KEEPALIVE` only catches loops with no exit, so a polling loop that ran a script in each notebook every few minutes, with an `exit` for the all-down case, passed. Wait-until-idle loops and loops that only read files are not flagged.
+- **The guard checks scratchpad payloads.** For `execute-code` / `marimo pair execute` calls, the code sent (inline or heredoc, plus `.py` files named on the command line) is checked like notebook code for detach, tunnel, alternative-UI, keep-alive and timed-exec patterns; payload files are also checked for secrets. A daemon thread in the payload is allowed (it dies with the kernel); `start_new_session=True` is not.
+- **The guard covers the `Monitor` tool**, which runs shell commands as long-lived watchers. Shell commands are now also checked for keep-alive and timed-exec loops (molab projects only).
+
+### Fixed
+- **Nested shell loops:** a loop body ran only to the first `done`, so an inner `while read ...; done` hid the outer loop's `sleep`. Bodies now track nested `do`/`done`.
+- **`GIT-UNPINNED`** accepts option flags between `checkout`/`reset --hard`/`switch --detach` and the pin, e.g. `git checkout -q <sha>` and `['git', 'checkout', '-q', REPO_SHA]`.
+- **`TOS-SECRET`** no longer flags a marimo token assigned from a variable (`="$2"`, `='${TOKEN}'`).
+
 ## 1.1.2 - 2026-12-11
 
 ### Fixed

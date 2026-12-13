@@ -20,7 +20,7 @@ TUNNEL_WORDS = ("ngro[k]", "cloudflare[d]", "localtunne[l]")
 SECRET_PATTERNS = (
     re.compile(r"\bhf_[A-Za-z0-9]{20,}"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
-    re.compile(r"""MARIMO_TOKEN["']?\]?\s*=\s*["'][^"'\s]+["']"""),
+    re.compile(r"""MARIMO_TOKEN["']?\]?\s*=\s*["'](?![$%{])[^"'\s]+["']"""),
 )
 KERNEL_RESTART_RE = re.compile(r"/api/kernel/(?:restart_session|interrupt)\b")
 PATHCONV_RE = re.compile(r"/marim[o]/")
@@ -36,10 +36,17 @@ SHELL_CALL_RE = re.compile(r"\b(?:bash|subprocess|os\.system|execute-code|pair\s
 LOOP_RE = re.compile(r"^(\s*)while\s+(?:True|1|true|:)(?=[\s:;]|$)")
 KEEPALIVE_TARGET_RE = re.compile(r"/api/kernel|keep.?alive|ExecuteCellsCommand|run_cell|execute-code|pair\s+execute", re.I)
 LOOP_EXIT_RE = re.compile(r"\b(?:break|return|exit)\b")
+KERNEL_EXEC_RE = re.compile(
+    r"execute-code|execute_code|pair\s+execute|ExecuteCellsCommand|\brun_cell\b|/api/kernel/(?:run|execute)\b|MARIMO_TOKEN"
+)
+SH_FUNC_RE = re.compile(r"^(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{?\s*(?:#.*)?$")
+PY_FUNC_RE = re.compile(r"^(\s*)(?:async\s+)?def\s+(\w+)\s*\(")
+SH_DO_RE = re.compile(r"(?:^|[;\s])do(?=\s|$)")
+SH_DONE_RE = re.compile(r"(?:^|[;\s])done\b")
 SLEEP_RE = re.compile(r"\bsleep\b")
 CLONE_RE = re.compile(r"\bgit[\s\"',]+clone\b")
 PIN_RE = re.compile(
-    r"\b(?:checkout|reset[\s\"',]+--hard|switch[\s\"',]+--detach)[\s\"',]+"
+    r"\b(?:checkout|reset[\s\"',]+--hard|switch[\s\"',]+--detach)(?:[\s\"',]+-[\w-]+)*[\s\"',]+"
     r"(?:[0-9a-f]{7,40}\b|\$\{?\w+|\{\w+\}|(?:\w+_)?(?:sha|commit|rev|revision|pin|pinned)(?:_\w+)?\b)",
     re.I,
 )
@@ -57,6 +64,7 @@ MESSAGES = {
     "TOS-ALT-UI": "Alternative UI or web server bypasses the marimo editor (termination or ban).",
     "TOS-SECRET": "Hardcoded credential; use molab's Secrets panel (.env) or scratchpad os.environ.",
     "TOS-KEEPALIVE": "Unbounded sleep loop poking the kernel acts as an automated keep-alive (circumventing enforcement).",
+    "KERNEL-TIMED-EXEC": "Timed loop runs code in a marimo kernel; periodic automated execution is non-interactive use. Watch files through the server file API instead.",
     "KERNEL-RUNCELL": "ctx.run_cell blocks the scratchpad on long jobs; queue with ctx.enqueue_command(ExecuteCellsCommand(...)).",
     "KERNEL-RESTART": "Kernel restart/interrupt endpoint; never stop a running job without explicit user permission.",
     "WIN-CRLF": "CRLF line endings break bash and molab transport; convert to LF (on Windows check core.autocrlf, add .gitattributes eol=lf).",
@@ -193,27 +201,66 @@ def _loop_body(src, start, indent):
     if src.ext != ".py" and re.search(r"\bdone\b", first):
         return [first]
     body = [first]
+    depth = 1  # shell: nested do/done pairs belong to this loop's body
     for line in src.lines[start + 1:]:
         if src.ext == ".py":
             if line.strip() and len(line) - len(line.lstrip()) <= indent:
                 break
-        elif re.match(r"\s*done\b", line):
-            break
+        else:
+            depth += len(SH_DO_RE.findall(line)) - len(SH_DONE_RE.findall(line))
+            if depth <= 0:
+                break
         body.append(line)
     return body
+
+
+def _kernel_exec_functions(src):
+    """Names of functions in this file whose body runs code in a marimo kernel."""
+    names = set()
+    for i, line in enumerate(src.lines):
+        if src.ext == ".py":
+            match = PY_FUNC_RE.match(line)
+            if not match:
+                continue
+            indent, name, body = len(match.group(1)), match.group(2), []
+            for nxt in src.lines[i + 1:]:
+                if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
+                    break
+                body.append(nxt)
+        else:
+            match = SH_FUNC_RE.match(line.strip()) if not line[:1].isspace() else None
+            if not match:
+                continue
+            name, body = match.group(1), []
+            for nxt in src.lines[i + 1:]:
+                if nxt.startswith("}"):
+                    break
+                body.append(nxt)
+        if KERNEL_EXEC_RE.search("\n".join(body)):
+            names.add(name)
+    return names
 
 
 def check_keepalive(src):
     if src.ext not in CODE_EXTS:
         return []
     hits = []
+    exec_funcs = None
     for i, line in enumerate(src.lines):
         match = LOOP_RE.match(line)
         if not match:
             continue
         body = "\n".join(_loop_body(src, i, len(match.group(1))))
-        if SLEEP_RE.search(body) and KEEPALIVE_TARGET_RE.search(body) and not LOOP_EXIT_RE.search(body):
+        if not SLEEP_RE.search(body):
+            continue
+        if KEEPALIVE_TARGET_RE.search(body) and not LOOP_EXIT_RE.search(body):
             hits.append(("TOS-KEEPALIVE", "CRITICAL", i + 1))
+            continue
+        if exec_funcs is None:
+            exec_funcs = _kernel_exec_functions(src)
+        calls = any(re.search(r"(?<![\w.-])%s\b" % re.escape(name), body) for name in exec_funcs)
+        if KERNEL_EXEC_RE.search(body) or calls:
+            hits.append(("KERNEL-TIMED-EXEC", "HIGH", i + 1))
     return hits
 
 
