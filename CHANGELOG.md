@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 - 2026-12-13
 
 ### Added
 - **`references/cells.md`:** how cells, the scratchpad and the kernel interact on molab. Covers why a scratchpad call to a busy kernel stops the running cell (stream closes after about a minute; the server interrupts the kernel on disconnect), how to start a long cell with `enqueue_command` (0.25.x and newer signatures; `/api/kernel/run` is refused on molab since 2026-12-10), notebook layout, read-only monitoring, reconnected and duplicated notebooks, and small API traps.
