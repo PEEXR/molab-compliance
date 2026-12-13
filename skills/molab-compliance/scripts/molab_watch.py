@@ -6,7 +6,8 @@
     python molab_watch.py --url URL read PATH [--tail N]
     python molab_watch.py --url URL ls PATH
 
-The token comes from MARIMO_TOKEN in the environment (keeps it off the command line), or --token.
+The token comes from MARIMO_TOKEN in the environment (keeps it off the command line), --token, or an access_token
+in the URL's query. It is sent only to the --url host (not on a redirect elsewhere) and never printed.
 `status` needs a session: the only one on the server, or the one chosen with --session (an id from /api/sessions)
 or --file (the notebook's path or filename). With several sessions and no choice it stops and lists them, like
 marimo-pair's execute-code.sh, rather than guess.
@@ -18,26 +19,60 @@ stops the cell. Run `status` before any scratchpad call and send code only when 
 Standard library only.
 """
 import argparse
+import http.client
 import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 EXIT_IDLE, EXIT_BUSY, EXIT_GONE, EXIT_USAGE = 0, 3, 4, 2
 TIMEOUT = 15
+SENSITIVE_HEADERS = ("Authorization", "Marimo-session-id")
 
 
 class SessionError(Exception):
     pass
 
 
+class ResponseError(Exception):
+    """The server answered, but not with what the marimo API returns."""
+
+
+class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow redirects, but never carry the token to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc:
+            for name in SENSITIVE_HEADERS:
+                new.remove_header(name)
+        return new
+
+
+def _open(req, timeout):
+    return urllib.request.build_opener(_SameHostRedirect()).open(req, timeout=timeout)
+
+
 class Server:
     def __init__(self, url, token=None, opener=None, session=None, file=None):
-        self.base = url.rstrip("/")
-        self.token = token
-        self.opener = opener or urllib.request.urlopen
-        self._session = session
+        parts = urllib.parse.urlsplit(url.strip())
+        query_token = urllib.parse.parse_qs(parts.query).get("access_token", [None])[0]
+        token = token or query_token
+        # The query (which may carry the token) and any user:password@ never go into the base URL or messages.
+        host = parts.hostname or ""
+        try:
+            port = f":{parts.port}" if parts.port else ""
+        except ValueError:
+            port = ""
+        netloc = host + port if "@" in parts.netloc else parts.netloc
+        self.base = urllib.parse.urlunsplit((parts.scheme, netloc, parts.path.rstrip("/"), "", ""))
+        self.display = f"{parts.scheme}://{host}{port}" if parts.scheme else host + port
+        self.token = token.strip() if token else None  # a trailing newline from a token file is not part of it
+        self.opener = opener or _open
+        self.wanted = session
+        self._session = None
         self.file = file
 
     def _request(self, path, body=None, session=False):
@@ -52,15 +87,28 @@ class Server:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(self.base + path, data=data, headers=headers, method="POST" if data else "GET")
         with self.opener(req, timeout=TIMEOUT) as resp:
-            return json.loads(resp.read().decode("utf-8") or "null")
+            raw = resp.read()
+        try:
+            return json.loads(raw.decode("utf-8") or "null")
+        except (ValueError, UnicodeDecodeError):
+            raise ResponseError(f"{path} did not return JSON: is --url the notebook server, and the token right?")
 
     def session_id(self):
         """GET /api/sessions returns an object keyed by session id, each value carrying the notebook's `path` or
         `filename` (the shape marimo-pair's execute-code.sh reads)."""
         if self._session is not None:
             return self._session
-        sessions = self._request("/api/sessions") or {}
+        try:
+            sessions = self._request("/api/sessions") or {}
+        except urllib.error.HTTPError as exc:
+            if self.wanted and exc.code == 404:  # a server without the listing: trust the id given
+                self._session = self.wanted
+                return self._session
+            raise
         if not isinstance(sessions, dict):
+            if self.wanted:
+                self._session = self.wanted
+                return self._session
             raise SessionError(f"unexpected /api/sessions response ({type(sessions).__name__}); pass --session ID")
 
         def label(sid):
@@ -68,7 +116,9 @@ class Server:
             return f"{sid}  {value.get('path') or value.get('filename') or ''}".rstrip()
 
         ids = list(sessions)
-        if self.file:
+        if self.wanted:
+            ids = [s for s in ids if s == self.wanted]
+        elif self.file:
             ids = [s for s in ids if isinstance(sessions[s], dict)
                    and self.file in (sessions[s].get("path"), sessions[s].get("filename"))]
         if len(ids) == 1:
@@ -76,19 +126,50 @@ class Server:
             return self._session
         if not sessions:
             raise SessionError("no active sessions: is the notebook open in the browser?")
-        what = f"matching --file {self.file!r}" if self.file else "on the server"
+        if self.wanted:
+            what = f"matching --session {self.wanted!r}"
+        else:
+            what = f"matching --file {self.file!r}" if self.file else "on the server"
         listing = "\n".join("  " + label(s) for s in sessions)
         raise SessionError(f"{len(ids)} sessions {what}; choose one with --session or --file:\n{listing}")
 
     def status(self):
-        return (self._request("/api/kernel/status", session=True) or {}).get("state", "unknown")
+        body = self._request("/api/kernel/status", session=True)
+        if body is None:
+            return "unknown"
+        if not isinstance(body, dict):
+            raise ResponseError(f"unexpected /api/kernel/status response ({type(body).__name__})")
+        state = body.get("state")
+        return state if isinstance(state, str) else "unknown"
 
     def read(self, path):
-        return (self._request("/api/files/file_details", {"path": path}) or {}).get("contents") or ""
+        body = self._request("/api/files/file_details", {"path": path})
+        contents = body.get("contents") if isinstance(body, dict) else None
+        if body is not None and not isinstance(body, dict) or contents is not None and not isinstance(contents, str):
+            raise ResponseError("unexpected /api/files/file_details response")
+        return contents or ""
 
     def ls(self, path):
-        files = (self._request("/api/files/list_files", {"path": path}) or {}).get("files") or []
-        return [("d " if f.get("isDirectory") else "- ") + str(f.get("name", "")) for f in files]
+        body = self._request("/api/files/list_files", {"path": path})
+        files = body.get("files") if isinstance(body, dict) else None
+        if body is not None and not isinstance(body, dict) or files is not None and not isinstance(files, list):
+            raise ResponseError("unexpected /api/files/list_files response")
+        lines = []
+        for f in files or []:
+            if isinstance(f, dict):
+                lines.append(("d " if f.get("isDirectory") else "- ") + str(f.get("name", "")))
+            else:
+                lines.append("- " + str(f))
+        return lines
+
+
+def _write(stream, text):
+    """Print text the console cannot encode (a tqdm bar on cp1252) with escapes instead of failing."""
+    try:
+        stream.write(text + "\n")
+    except UnicodeEncodeError:
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        stream.write((text + "\n").encode(encoding, "backslashreplace").decode(encoding))
 
 
 def main(argv=None, opener=None, out=sys.stdout, err=sys.stderr):
@@ -107,31 +188,44 @@ def main(argv=None, opener=None, out=sys.stdout, err=sys.stderr):
     ls.add_argument("path")
     args = parser.parse_args(argv)
     server = Server(args.url, args.token, opener, session=args.session, file=args.file)
+    failed = EXIT_GONE if args.command == "status" else 1  # status: anything but a clear answer means "send nothing"
     try:
         if args.command == "status":
-            state = server.status()
-            print(state, file=out)
-            if state == "idle":
-                return EXIT_IDLE
-            return EXIT_BUSY if state == "running" else EXIT_GONE  # anything else: do not send code
-        if args.command == "read":
+            text = server.status()
+            code = EXIT_IDLE if text == "idle" else EXIT_BUSY if text == "running" else EXIT_GONE
+        elif args.command == "read":
             lines = server.read(args.path).splitlines()
-            print("\n".join(lines[-args.tail:] if args.tail > 0 else lines), file=out)
-            return 0
-        print("\n".join(server.ls(args.path)), file=out)
-        return 0
+            text, code = "\n".join(lines[-args.tail:] if args.tail > 0 else lines), 0
+        else:
+            text, code = "\n".join(server.ls(args.path)), 0
     except SessionError as exc:
-        print(exc, file=err)
+        _write(err, str(exc))
         return EXIT_USAGE
     except urllib.error.HTTPError as exc:
         if exc.code == 410:
-            print("notebook is gone (HTTP 410, sandbox terminated): resume from your off-box store", file=err)
+            _write(err, "notebook is gone (HTTP 410, sandbox terminated): resume from your off-box store")
             return EXIT_GONE
-        print(f"HTTP {exc.code} from {server.base}", file=err)
-        return EXIT_GONE if args.command == "status" else 1
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        print(f"could not reach {server.base}: {exc}", file=err)
-        return EXIT_GONE if args.command == "status" else 1
+        _write(err, f"HTTP {exc.code} from {server.display}")
+        return failed
+    except ResponseError as exc:
+        _write(err, f"{server.display}: {exc}")
+        return failed
+    except urllib.error.URLError as exc:
+        _write(err, f"could not reach {server.display}: {exc.reason}")
+        return failed
+    except (OSError, http.client.HTTPException) as exc:
+        _write(err, f"could not reach {server.display}: {type(exc).__name__}")
+        return failed
+    except ValueError:  # never echo it: http.client puts header values (the token) in these messages
+        _write(err, f"invalid request to {server.display}: check --url and the token")
+        return failed
+    except Exception as exc:
+        if args.command != "status":
+            raise
+        _write(err, f"unexpected error from {server.display} ({type(exc).__name__})")
+        return failed
+    _write(out, text)
+    return code
 
 
 if __name__ == "__main__":

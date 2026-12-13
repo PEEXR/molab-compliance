@@ -1,7 +1,9 @@
+import http.client
 import io
 import json
 import sys
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -113,12 +115,18 @@ def test_status_refuses_to_guess_between_sessions():
     assert "2 sessions on the server" in err and "s-1  /marimo/a.py" in err and "s-2  b.py" in err
 
 
-def test_status_with_session_id_skips_the_lookup():
+def test_status_with_session_id_checks_it_exists():
     server = FakeServer(sessions=TWO)
     code, _, _ = run(["status"], server, pick=("--session", "s-2"))
     assert code == 0
-    assert [r.full_url.rsplit("/api/", 1)[1] for r in server.requests] == ["kernel/status"]
+    assert [r.full_url.rsplit("/api/", 1)[1] for r in server.requests] == ["sessions", "kernel/status"]
     assert server.requests[-1].get_header("Marimo-session-id") == "s-2"
+
+
+def test_status_with_unknown_session_id_lists_sessions():
+    code, out, err = run(["status"], FakeServer(sessions=TWO), pick=("--session", "nope"))
+    assert code == 2 and out == ""
+    assert "0 sessions matching --session 'nope'" in err and "s-1  /marimo/a.py" in err
 
 
 @pytest.mark.parametrize("name,sid", [("/marimo/a.py", "s-1"), ("b.py", "s-2")])
@@ -147,3 +155,81 @@ def test_read_needs_no_session():
     server = FakeServer(sessions=TWO, files={"/w/log": "x\n"})
     assert run(["read", "/w/log"], server)[0] == 0
     assert not any("/api/sessions" in r.full_url for r in server.requests)
+
+
+# --- token handling, odd responses, console encoding ---
+
+
+class Raw:
+    """An opener that answers every request with the same raw body, or raises."""
+
+    def __init__(self, body=b"", fail=None):
+        self.body, self.fail, self.requests = body, fail, []
+
+    def __call__(self, req, timeout=None):
+        self.requests.append(req)
+        if self.fail:
+            raise self.fail
+        response = FakeResponse(None)
+        response.read = lambda: self.body
+        return response
+
+
+def test_token_whitespace_is_stripped_and_never_echoed():
+    server = FakeServer()
+    code, _, _ = run(["status"], server, token="SECRETTOK\r\n")
+    assert code == 0 and server.requests[-1].get_header("Authorization") == "Bearer SECRETTOK"
+    leak = Raw(fail=ValueError("Invalid header value b'Bearer SECRETTOK'"))
+    code, _, err = run(["--session", "s", "status"], leak)
+    assert code == 4 and "SECRETTOK" not in err
+
+
+def test_url_query_token_is_used_and_never_echoed():
+    server, err = Raw(fail=urllib.error.URLError("refused")), io.StringIO()
+    code = mw.main(["--url", "https://nb.example/?access_token=URLTOKEN", "read", "/x"], opener=server,
+                   out=io.StringIO(), err=err)
+    req = server.requests[0]
+    assert code == 1
+    assert req.full_url == "https://nb.example/api/files/file_details"
+    assert req.get_header("Authorization") == "Bearer URLTOKEN"
+    assert "URLTOKEN" not in err.getvalue() and "could not reach https://nb.example" in err.getvalue()
+
+
+def test_token_not_forwarded_on_cross_host_redirect():
+    handler = mw._SameHostRedirect()
+    req = urllib.request.Request("https://nb.example/api/sessions", headers={"Authorization": "Bearer t"})
+    other = handler.redirect_request(req, None, 302, "Found", {}, "https://elsewhere.example/x")
+    same = handler.redirect_request(req, None, 302, "Found", {}, "https://nb.example/y")
+    assert other.get_header("Authorization") is None
+    assert same.get_header("Authorization") == "Bearer t"
+
+
+def test_read_prints_characters_the_console_cannot_encode():
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    server = FakeServer(files={"/w/train.log": "epoch 1\n 50%|\u2588\u2588\u2588   | 5/10\n"})
+    code = mw.main(["--url", "https://nb.example", "--token", "t", "read", "/w/train.log", "--tail", "1"],
+                   opener=server, out=out, err=io.StringIO())
+    out.flush()
+    assert code == 0
+    assert b"5/10" in out.buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    "args,opener,code,message",
+    [
+        (["--session", "s", "status"], Raw(b'"idle"'), 4, "unexpected /api/kernel/status"),
+        (["--session", "s", "status"], Raw(fail=http.client.IncompleteRead(b"")), 4, "could not reach"),
+        (["--session", "s", "status"], Raw(b"<html>login</html>"), 4, "did not return JSON"),
+        (["read", "/x"], Raw(b'{"contents": ["a"]}'), 1, "unexpected /api/files/file_details"),
+        (["ls", "/x"], Raw(b'["a.txt"]'), 1, "unexpected /api/files/list_files"),
+    ],
+)
+def test_odd_responses_give_documented_exit_codes(args, opener, code, message):
+    out, err = io.StringIO(), io.StringIO()
+    assert mw.main(["--url", "https://nb.example", "--token", "t", *args], opener=opener, out=out, err=err) == code
+    assert message in err.getvalue()
+
+
+def test_ls_accepts_plain_names():
+    code, out, _ = run(["ls", "/x"], Raw(b'{"files": ["a.txt"]}'))
+    assert code == 0 and out == "- a.txt\n"

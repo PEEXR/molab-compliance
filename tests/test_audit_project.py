@@ -151,6 +151,7 @@ NEGATIVES = [
     ("WIN-PATHCONV", "a.sh", "export MSYS_NO_PATHCONV=1\nbash read-file.sh /marimo/out.log\n"),
     ("WIN-PATHCONV", "b.sh", "MSYS_NO_PATHCONV=1 bash read-file.sh /marimo/out.log\n"),
     ("WIN-PATHCONV", "a.py", "LOG = '/marimo/out.log'\n"),
+    ("WIN-PATHCONV", "clone.sh", "git clone https://github.com/marimo-team/marimo/\nls ~/src/marimo/docs\n"),
     ("WIN-NONASCII", "a.py", "print('\u2713')\n"),
     ("WIN-NONASCII", "a.sh", "echo done\n"),
     ("PROC-PKILL-SELF", "a.sh", 'kill "$(cat run.pid)"\n'),

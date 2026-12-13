@@ -91,7 +91,6 @@ SCOPED = [
 ALWAYS = [
     ("curl -X POST $URL/api/kernel/restart_session", "KERNEL-RESTART"),
     ("curl -X POST $URL/api/kernel/interrupt", "KERNEL-RESTART"),
-    ("bash read-file.sh /marimo/out.log", "WIN-PATHCONV"),
     (f"bash execute-code.sh 'os.environ[\"HF_TOKEN\"] = \"{HF}\"'", "TOS-SECRET"),
     (f"marimo pair execute --code \"key = '{SK}'\"", "TOS-SECRET"),
 ]
@@ -365,3 +364,24 @@ def test_rest_scratchpad_payload_checked(plain):
 def test_rest_scratchpad_inline_secret_blocked(plain):
     command = f"curl -s -X POST $URL/api/kernel/scratchpad/run -d '{{\"code\": \"TOKEN = \\\"{HF}\\\"\"}}'"
     assert_blocked(run_guard(shell(command, plain)), "TOS-SECRET")
+
+
+def test_pathconv_argument(plain):
+    result = run_guard(shell("bash read-file.sh /marimo/out.log", plain))
+    if sys.platform == "win32":
+        assert_blocked(result, "WIN-PATHCONV")
+    else:
+        assert_allowed(result)
+
+
+@pytest.mark.parametrize(
+    "command,tool",
+    [
+        ("ls ~/src/marimo/docs", "Bash"),
+        ("git clone https://github.com/marimo-team/marimo/", "Bash"),
+        ("curl -s https://github.com/marimo-team/marimo/releases", "PowerShell"),
+        ("bash read-file.sh /marimo/out.log", "PowerShell"),
+    ],
+)
+def test_pathconv_not_for_other_paths_or_powershell(plain, command, tool):
+    assert_allowed(run_guard(shell(command, plain, tool=tool)))

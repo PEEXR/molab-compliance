@@ -202,8 +202,20 @@ install_plugin() {
 }
 
 copy_skill() {
-  local dir="$1" dest="$1/$PLUGIN"
+  local dir="$1" dest="$1/$PLUGIN" src_real dest_real
   mkdir -p "$dir"
+  # Never delete the source: --target pointing at the checkout's own skills/ folder, or at the folder above a
+  # checkout named molab-compliance, would make $dest the source itself or one of its parents.
+  if [ -d "$dest" ] && [ ! -L "$dest" ]; then
+    src_real="$(cd "$SKILL_SRC" && pwd -P)"
+    dest_real="$(cd "$dest" && pwd -P)"
+    case "$src_real/" in
+      "$dest_real/"*)
+        say "Skill already in place: $dest (the install source); skipping"
+        return
+        ;;
+    esac
+  fi
   rm -rf "$dest"
   if [ "$mode" = link ]; then
     ln -s "$SKILL_SRC" "$dest"

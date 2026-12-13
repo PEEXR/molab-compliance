@@ -23,7 +23,7 @@ SECRET_PATTERNS = (
     re.compile(r"""MARIMO_TOKEN["']?\]?\s*=\s*["'](?![$%{])[^"'\s]+["']"""),
 )
 KERNEL_RESTART_RE = re.compile(r"/api/kernel/(?:restart_session|interrupt)\b")
-PATHCONV_RE = re.compile(r"/marim[o]/")
+PATHCONV_RE = re.compile(r"(?:^|[\s=:\"'\[(,])/marim[o]/")  # a path that starts with /marimo/, not ~/src/marimo/
 PATHCONV_FIX = "MSYS_NO_PATHCONV=1"
 
 NOTEBOOK_RE = re.compile(r"^\s*import marimo\b|\bmarimo\.App\(|^@app\.cell", re.M)

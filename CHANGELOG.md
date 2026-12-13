@@ -15,6 +15,11 @@
 - **Nested shell loops:** a loop body ran only to the first `done`, so an inner `while read ...; done` hid the outer loop's `sleep`. Bodies now run from the loop line to the `done` that closes its `do` (which may sit on its own line), counting nested loops and ignoring `do`/`done` in comments, strings and arguments (`echo all done`).
 - **`GIT-UNPINNED`** accepts option flags between `checkout`/`reset --hard`/`switch --detach` and the pin, e.g. `git checkout -q <sha>` and `['git', 'checkout', '-q', REPO_SHA]`.
 - **`TOS-SECRET`** no longer flags a marimo token assigned from a variable (`="$2"`, `='${TOKEN}'`).
+- **The `/marimo/` path rule blocked ordinary commands everywhere**, e.g. `ls ~/src/marimo/docs` or a `git clone` of the marimo repository, on every OS and in PowerShell. It now needs a path that starts with `/marimo/`, and the guard applies it only under Git Bash on Windows, where the rewrite happens.
+- **Hook launcher:** a missing guard script (bad `CLAUDE_PLUGIN_ROOT`, or `MSYS_NO_PATHCONV=1` with the fallback path) made Python exit 2 and blocked every tool call. It now warns and lets calls through, and passes Windows Python a `C:/` path.
+- **Installers no longer delete their own source** when `--target`/`-Target` is the checkout's `skills/` folder or the folder above a checkout named `molab-compliance`.
+- **`install.ps1`** run through `irm | iex` no longer leaves `$ErrorActionPreference = 'Stop'` and `$ProgressPreference` set in your session.
+- **`molab_watch.py`:** a token with a trailing newline, or one in the URL's query, is no longer printed in error messages, and the token is not forwarded on a redirect to another host. `read` prints logs with characters the console cannot encode instead of reporting "could not reach". Unexpected responses give the documented exit codes instead of a traceback. `--session` is checked against the session list.
 
 ## 1.1.2 - 2026-12-11
 

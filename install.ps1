@@ -7,11 +7,12 @@ param(
     [string]$Ref
 )
 
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-
 function Install-MolabCompliance {
     param([bool]$NoPlugin, [bool]$NoDeps, [bool]$NoClaude, [bool]$Link, [string[]]$Target, [string]$Ref)
+
+    # Set inside the function so `irm | iex` does not leave them changed in the caller's session.
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
 
     $plugin = 'molab-compliance'
     $repo = if ($env:MOLAB_COMPLIANCE_REPO) { $env:MOLAB_COMPLIANCE_REPO } else { 'PEEXR/molab-compliance' }
@@ -142,10 +143,22 @@ function Install-MolabCompliance {
             $Target += Join-Path $HOME '.claude/skills'
         }
     }
+    $srcReal = (Resolve-Path -LiteralPath $skillSrc).ProviderPath.TrimEnd('\', '/')
     foreach ($dir in $Target) {
         $dest = Join-Path $dir $plugin
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $existing = Get-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+        if ($existing -and -not ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            # Never delete the source: -Target at the checkout's own skills\ folder, or at the folder above a
+            # checkout named molab-compliance, makes $dest the source itself or one of its parents.
+            $destReal = $existing.FullName.TrimEnd('\', '/')
+            $sep = [IO.Path]::DirectorySeparatorChar
+            if ($srcReal.Equals($destReal, [StringComparison]::OrdinalIgnoreCase) -or
+                $srcReal.StartsWith($destReal + $sep, [StringComparison]::OrdinalIgnoreCase)) {
+                Say "Skill already in place: $dest (the install source); skipping"
+                continue
+            }
+        }
         if ($existing) {
             if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) { $existing.Delete() }
             else { Remove-Item -LiteralPath $dest -Recurse -Force }

@@ -111,7 +111,7 @@ Runs before every `Bash`, `PowerShell`, `Monitor`, `Write`, `Edit` and `MultiEdi
 
 | Applies | Tool | Blocks |
 | --- | --- | --- |
-| everywhere | `Bash`, `PowerShell`, `Monitor` | `/api/kernel/restart_session` and `/api/kernel/interrupt`; `/marimo/` paths without `MSYS_NO_PATHCONV=1`; `hf_`/`sk-` secrets in `execute-code`, `marimo pair execute` or `/api/kernel/scratchpad/run` calls; detach, tunnel, alternative-UI, keep-alive or timed-exec patterns in the code those calls send (inline or heredoc, plus `.py` files named on the command line, which are also checked for secrets) |
+| everywhere | `Bash`, `PowerShell`, `Monitor` | `/api/kernel/restart_session` and `/api/kernel/interrupt`; under Git Bash on Windows, a `/marimo/...` path without `MSYS_NO_PATHCONV=1`; `hf_`/`sk-` secrets in `execute-code`, `marimo pair execute` or `/api/kernel/scratchpad/run` calls; detach, tunnel, alternative-UI, keep-alive or timed-exec patterns in the code those calls send (inline or heredoc, plus `.py` files named on the command line, which are also checked for secrets) |
 | everywhere | `Write`, `Edit`, `MultiEdit` | CRLF in `.sh`/`.bash`; hardcoded secrets in `.py`/`.sh`/`.bash`; tunnel, alternative-UI, detach or keep-alive patterns written into marimo notebooks |
 | molab projects only | `Bash`, `PowerShell`, `Monitor` | ngrok, cloudflared, localtunnel, or `ssh -R` at command position; `nohup`, `crontab`, `setsid`, `disown`; `pkill -f`; `while true` loops that sleep and keep a kernel alive or run code in one |
 
@@ -127,7 +127,7 @@ Rules marked "molab projects only" apply when any of these holds. Otherwise thos
 
 The project scan runs only after a molab-only rule has matched, so ordinary commands cost nothing extra. When a block happens, the message says which signal applied.
 
-Words that only appear as arguments are allowed (for example `grep -rn ngrok src/`). So are SSH options after the remote host (`ssh host "ls -lR"`) and a malformed hook payload. The hook launcher (`hooks/guard.sh`) picks the first interpreter that is really Python 3.10+, skipping the Windows Store stubs.
+Words that only appear as arguments are allowed (for example `grep -rn ngrok src/`). So are SSH options after the remote host (`ssh host "ls -lR"`) and a malformed hook payload. The hook launcher (`hooks/guard.sh`) picks the first interpreter that is really Python 3.10+, skipping the Windows Store stubs. If Python or the guard script is missing, it warns and lets the call through.
 
 ## Watcher
 
@@ -146,7 +146,9 @@ python ~/.molab-compliance/skills/molab-compliance/scripts/molab_watch.py --url 
 | 4 | notebook gone (HTTP 410), unreachable, or any other state |
 | 2 | several sessions and none chosen, or no match (the sessions are listed) |
 
-`status` uses the server's only session, or the one chosen with `--session ID` or `--file NAME` (the notebook's path or filename). With several sessions and no choice it lists them and stops rather than guess, like marimo-pair's `execute-code.sh`. It uses `GET /api/sessions`, `GET /api/kernel/status` and the file-explorer API (`/api/files/file_details`, `/api/files/list_files`), all answered by the server. Standard library only.
+`status` uses the server's only session, or the one chosen with `--session ID` (checked against the list) or `--file NAME` (the notebook's path or filename). With several sessions and no choice it lists them and stops rather than guess, like marimo-pair's `execute-code.sh`. An unexpected answer (not JSON, a login page, a different shape) also gives 4, so anything but 0 means "send nothing". `read` and `ls` exit 1 on errors. It uses `GET /api/sessions`, `GET /api/kernel/status` and the file-explorer API (`/api/files/file_details`, `/api/files/list_files`), all answered by the server. Standard library only.
+
+The token can also come from an `access_token` in the URL. It is stripped of surrounding whitespace, sent only to the `--url` host (a redirect to another host drops it), and never printed; messages show only the scheme and host. Output the console cannot encode (a tqdm bar on a cp1252 console) is printed with escapes.
 
 ## Auditor
 
@@ -171,7 +173,7 @@ python ~/.molab-compliance/skills/molab-compliance/scripts/audit_project.py <pat
 | `KERNEL-RESTART` | HIGH | `/api/kernel/restart_session`, `/api/kernel/interrupt` |
 | `KERNEL-TIMED-EXEC` | HIGH | `while true` loops that sleep and run code in a kernel (`execute-code`, `marimo pair execute`, `ExecuteCellsCommand`, `run_cell`, `/api/kernel/run`, `/execute` or `/scratchpad/run`), directly, through a function defined in the same file, or through a shell variable holding such a command, even when the loop can exit. Status and file-API calls that only send a token are not flagged |
 | `WIN-CRLF` | HIGH | CRLF in `.sh`/`.bash`, or in `.py` files mentioning marimo/molab (data files are ignored) |
-| `WIN-PATHCONV` | HIGH | `/marimo/` in shell commands without `MSYS_NO_PATHCONV=1` |
+| `WIN-PATHCONV` | HIGH | a `/marimo/...` path in shell commands without `MSYS_NO_PATHCONV=1` (not `~/src/marimo/` or URLs) |
 | `WIN-NONASCII` | HIGH | non-ASCII in `.sh`/`.bash` or `execute-code*` files |
 | `PROC-PKILL-SELF` | HIGH | `pkill -f` in shell or Python |
 | `HF-SNAPSHOT` | HIGH | `snapshot_download(` |

@@ -77,3 +77,72 @@ def test_shell_scripts_are_executable_in_git():
     out = subprocess.run(["git", "ls-files", "-s", "install.sh", "hooks/guard.sh"], cwd=ROOT, capture_output=True, text=True).stdout
     modes = {line.split()[3]: line.split()[0] for line in out.splitlines()}
     assert modes == {"install.sh": "100755", "hooks/guard.sh": "100755"}
+
+
+def copy_checkout(tmp_path):
+    """A minimal checkout named molab-compliance (the installer only needs itself and skills/)."""
+    root = tmp_path / "work" / "molab-compliance"
+    shutil.copytree(ROOT / "skills", root / "skills")
+    for name in ("install.sh", "install.ps1"):
+        shutil.copy2(ROOT / name, root / name)
+    return root
+
+
+def run_copy_sh(root, *args, home):
+    env = dict(os.environ, HOME=str(home))
+    return subprocess.run([BASH, (root / "install.sh").as_posix(), *args], capture_output=True, text=True, env=env)
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+@pytest.mark.parametrize("target", ["skills", ".."], ids=["own-skills-dir", "parent-of-checkout"])
+def test_install_sh_never_deletes_its_source(tmp_path, target):
+    root = copy_checkout(tmp_path)
+    result = run_copy_sh(root, "--no-plugin", "--no-deps", "--target", (root / target).resolve().as_posix(), home=tmp_path / "h")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "skills" / "molab-compliance" / "SKILL.md").is_file()
+    assert (root / "install.sh").is_file()
+    assert "already in place" in result.stdout
+
+
+@pytest.mark.skipif(not POWERSHELLS, reason="Windows PowerShell installer")
+@pytest.mark.parametrize("shell", POWERSHELLS or ["none"], ids=lambda p: Path(p).stem)
+@pytest.mark.parametrize("target", ["skills", ".."], ids=["own-skills-dir", "parent-of-checkout"])
+def test_install_ps1_never_deletes_its_source(tmp_path, shell, target):
+    root = copy_checkout(tmp_path)
+    dest = (root / target).resolve()
+    script = f"$ErrorActionPreference = 'Stop'; & '{root / 'install.ps1'}' -NoPlugin -NoDeps -Target '{dest}'; exit $LASTEXITCODE"
+    result = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "skills" / "molab-compliance" / "SKILL.md").is_file()
+    assert (root / "install.ps1").is_file()
+
+
+def test_install_ps1_preferences_stay_inside_the_function():
+    text = (ROOT / "install.ps1").read_text(encoding="utf-8")
+    top_level = text.split("function Install-MolabCompliance", 1)[0]
+    assert "$ErrorActionPreference" not in top_level and "$ProgressPreference" not in top_level
+
+
+GIT_STATUS = '{"tool_name":"Bash","tool_input":{"command":"git status"}}'
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+def test_hook_launcher_fails_open_when_guard_is_missing(tmp_path):
+    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(tmp_path / "nonexistent"))
+    result = subprocess.run([BASH, (ROOT / "hooks" / "guard.sh").as_posix()], input=GIT_STATUS, capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
+    assert "guard script not found" in result.stderr
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+def test_hook_launcher_with_pathconv_disabled(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_ROOT"}
+    env["MSYS_NO_PATHCONV"] = "1"
+    result = subprocess.run([BASH, (ROOT / "hooks" / "guard.sh").as_posix()], input=GIT_STATUS, capture_output=True, text=True, env=env)
+    assert result.returncode == 0 and result.stderr == "", result.stderr
+    blocked = subprocess.run(
+        [BASH, (ROOT / "hooks" / "guard.sh").as_posix()],
+        input='{"tool_name":"Write","tool_input":{"file_path":"x.sh","content":"a\\r\\nb"}}',
+        capture_output=True, text=True, env=env,
+    )
+    assert blocked.returncode == 2, blocked.stderr

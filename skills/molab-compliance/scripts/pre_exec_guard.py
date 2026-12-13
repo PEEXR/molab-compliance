@@ -98,11 +98,12 @@ def check_loops(command):
     return [(f["rule"], f"{f['message']} (line {f['line']} of the command)") for f in scan_source("command.sh", command, only=LOOP_RULES)]
 
 
-def check_shell(command, cwd=None):
+def check_shell(command, cwd=None, tool="Bash"):
     always = []
     if KERNEL_RESTART_RE.search(command):
         always.append(("KERNEL-RESTART", "Never restart or interrupt a molab kernel yourself; ask the user to do it."))
-    if PATHCONV_RE.search(command) and PATHCONV_FIX not in command:
+    # Only Git Bash on Windows rewrites /marimo/... arguments; PowerShell and other systems pass them through.
+    if sys.platform == "win32" and tool != "PowerShell" and PATHCONV_RE.search(command) and PATHCONV_FIX not in command:
         always.append(("WIN-PATHCONV", "Git Bash will rewrite the marimo container path; prefix with MSYS_NO_PATHCONV=1."))
     if SCRATCHPAD_RE.search(command) and any(p.search(command) for p in SECRET_PATTERNS):
         always.append(("TOS-SECRET", "Inline secret in a scratchpad call; load it from molab Secrets (.env) or os.environ."))
@@ -227,7 +228,7 @@ def evaluate(payload):
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     if tool in SHELL_TOOLS:
         command = str(tool_input.get("command") or "")
-        reasons, scoped = check_shell(command, payload.get("cwd"))
+        reasons, scoped = check_shell(command, payload.get("cwd"), tool)
         context = molab_context(payload, command) if scoped else None
         if context:
             reasons += scoped

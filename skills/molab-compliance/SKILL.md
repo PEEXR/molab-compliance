@@ -78,7 +78,7 @@ A false positive can be suppressed on its own line with `# molab-ok: RULE_ID`. `
 When installed as a plugin, `scripts/pre_exec_guard.py` runs before each `Bash`, `PowerShell`, `Monitor`, `Write`, `Edit` and `MultiEdit` call. It blocks (exit 2) on:
 - **everywhere:**
   - kernel restart/interrupt calls
-  - `/marimo/` paths without `MSYS_NO_PATHCONV=1`
+  - under Git Bash on Windows, `/marimo/...` paths without `MSYS_NO_PATHCONV=1`
   - secrets in scratchpad calls (`execute-code`, `marimo pair execute`, `POST /api/kernel/scratchpad/run`)
   - detach, tunnel, alternative-UI, keep-alive and timed-exec patterns in the code a scratchpad call sends (inline, heredoc, or a `.py` file named on the command line)
   - CRLF written to shell scripts
