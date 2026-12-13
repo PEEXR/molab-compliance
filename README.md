@@ -111,7 +111,7 @@ Runs before every `Bash`, `PowerShell`, `Monitor`, `Write`, `Edit` and `MultiEdi
 
 | Applies | Tool | Blocks |
 | --- | --- | --- |
-| everywhere | `Bash`, `PowerShell`, `Monitor` | `/api/kernel/restart_session` and `/api/kernel/interrupt`; `/marimo/` paths without `MSYS_NO_PATHCONV=1`; `hf_`/`sk-` secrets in `execute-code` or `marimo pair execute` calls; detach, tunnel, alternative-UI, keep-alive or timed-exec patterns in the code those calls send (inline or heredoc, plus `.py` files named on the command line, which are also checked for secrets) |
+| everywhere | `Bash`, `PowerShell`, `Monitor` | `/api/kernel/restart_session` and `/api/kernel/interrupt`; `/marimo/` paths without `MSYS_NO_PATHCONV=1`; `hf_`/`sk-` secrets in `execute-code`, `marimo pair execute` or `/api/kernel/scratchpad/run` calls; detach, tunnel, alternative-UI, keep-alive or timed-exec patterns in the code those calls send (inline or heredoc, plus `.py` files named on the command line, which are also checked for secrets) |
 | everywhere | `Write`, `Edit`, `MultiEdit` | CRLF in `.sh`/`.bash`; hardcoded secrets in `.py`/`.sh`/`.bash`; tunnel, alternative-UI, detach or keep-alive patterns written into marimo notebooks |
 | molab projects only | `Bash`, `PowerShell`, `Monitor` | ngrok, cloudflared, localtunnel, or `ssh -R` at command position; `nohup`, `crontab`, `setsid`, `disown`; `pkill -f`; `while true` loops that sleep and keep a kernel alive or run code in one |
 
@@ -134,6 +134,7 @@ Words that only appear as arguments are allowed (for example `grep -rn ngrok src
 ```bash
 export MARIMO_TOKEN=...   # the notebook's token; kept off the command line
 python ~/.molab-compliance/skills/molab-compliance/scripts/molab_watch.py --url URL status
+python ~/.molab-compliance/skills/molab-compliance/scripts/molab_watch.py --url URL --file notebook.py status
 python ~/.molab-compliance/skills/molab-compliance/scripts/molab_watch.py --url URL read runs/train.log --tail 20
 python ~/.molab-compliance/skills/molab-compliance/scripts/molab_watch.py --url URL ls runs
 ```
@@ -143,8 +144,9 @@ python ~/.molab-compliance/skills/molab-compliance/scripts/molab_watch.py --url 
 | 0 | kernel idle: a scratchpad call is safe |
 | 3 | a cell is running: send nothing to this kernel |
 | 4 | notebook gone (HTTP 410), unreachable, or any other state |
+| 2 | several sessions and none chosen, or no match (the sessions are listed) |
 
-It uses `GET /api/sessions`, `GET /api/kernel/status` and the file-explorer API (`/api/files/file_details`, `/api/files/list_files`), all answered by the server. Standard library only.
+`status` uses the server's only session, or the one chosen with `--session ID` or `--file NAME` (the notebook's path or filename). With several sessions and no choice it lists them and stops rather than guess, like marimo-pair's `execute-code.sh`. It uses `GET /api/sessions`, `GET /api/kernel/status` and the file-explorer API (`/api/files/file_details`, `/api/files/list_files`), all answered by the server. Standard library only.
 
 ## Auditor
 
@@ -167,7 +169,7 @@ python ~/.molab-compliance/skills/molab-compliance/scripts/audit_project.py <pat
 | `TOS-KEEPALIVE` | CRITICAL | unbounded loops that sleep and hit `/api/kernel` or execute cells |
 | `KERNEL-RUNCELL` | HIGH | `ctx.run_cell(` |
 | `KERNEL-RESTART` | HIGH | `/api/kernel/restart_session`, `/api/kernel/interrupt` |
-| `KERNEL-TIMED-EXEC` | HIGH | `while true` loops that sleep and run code in a kernel (`execute-code`, `marimo pair execute`, `ExecuteCellsCommand`, `run_cell`, `/api/kernel/run` or `/execute`), directly, through a function defined in the same file, or through a shell variable holding such a command, even when the loop can exit. Status and file-API calls that only send a token are not flagged |
+| `KERNEL-TIMED-EXEC` | HIGH | `while true` loops that sleep and run code in a kernel (`execute-code`, `marimo pair execute`, `ExecuteCellsCommand`, `run_cell`, `/api/kernel/run`, `/execute` or `/scratchpad/run`), directly, through a function defined in the same file, or through a shell variable holding such a command, even when the loop can exit. Status and file-API calls that only send a token are not flagged |
 | `WIN-CRLF` | HIGH | CRLF in `.sh`/`.bash`, or in `.py` files mentioning marimo/molab (data files are ignored) |
 | `WIN-PATHCONV` | HIGH | `/marimo/` in shell commands without `MSYS_NO_PATHCONV=1` |
 | `WIN-NONASCII` | HIGH | non-ASCII in `.sh`/`.bash` or `execute-code*` files |

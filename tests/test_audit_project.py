@@ -88,6 +88,9 @@ POSITIVES = [
     ("KERNEL-TIMED-EXEC", "pull.sh",
      'EXE="${EXE:-$HOME/skills/scripts/execute-code.sh}"\nsend() {\n  bash "$EXE" --url "$1" "$2"\n}\nwhile true; do\n'
      '  while read -r name url; do\n    send "$url" pull.py || break\n  done < boxes.txt\n  sleep 900\ndone\n'),
+    ("KERNEL-TIMED-EXEC", "rest_poll.sh",
+     'while true; do\n  curl -s -X POST -H "Marimo-Session-Id: $SID" $URL/api/kernel/scratchpad/run -d @status.json || exit 3\n'
+     "  sleep 600\ndone\n"),
     ("KERNEL-TIMED-EXEC", "oneline.sh",
      'send() { bash execute-code.sh --url "$1" "$2"; }\nwhile true; do\n  send "$URL" pull.py || exit 3\n  sleep 900\ndone\n'),
     ("KERNEL-TIMED-EXEC", "poll.py",

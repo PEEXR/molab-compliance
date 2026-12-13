@@ -29,8 +29,9 @@ class FakeResponse:
 class FakeServer:
     """Answers the three endpoints the watcher uses; records every request."""
 
-    def __init__(self, state="idle", files=None, fail=None):
+    def __init__(self, state="idle", files=None, fail=None, sessions=None):
         self.state, self.files, self.fail, self.requests = state, files or {}, fail, []
+        self.sessions = {"s-1": {"path": "notebook.py"}} if sessions is None else sessions
 
     def __call__(self, req, timeout=None):
         self.requests.append(req)
@@ -39,7 +40,7 @@ class FakeServer:
         path = req.full_url.split("://", 1)[1].split("/", 1)[1]
         body = json.loads(req.data.decode()) if req.data else None
         if path == "api/sessions":
-            return FakeResponse({"s-1": {"path": "notebook.py"}})
+            return FakeResponse(self.sessions)
         if path == "api/kernel/status":
             return FakeResponse({"state": self.state})
         if path == "api/files/file_details":
@@ -49,9 +50,9 @@ class FakeServer:
         raise AssertionError(f"unexpected endpoint {path}")
 
 
-def run(args, server, token="tok"):
+def run(args, server, token="tok", pick=()):
     out, err = io.StringIO(), io.StringIO()
-    code = mw.main(["--url", "https://nb.example/", "--token", token, *args], opener=server, out=out, err=err)
+    code = mw.main(["--url", "https://nb.example/", "--token", token, *pick, *args], opener=server, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -101,3 +102,48 @@ def test_token_from_environment(monkeypatch):
     server = FakeServer()
     mw.main(["--url", "https://nb.example", "status"], opener=server, out=io.StringIO(), err=io.StringIO())
     assert server.requests[-1].get_header("Authorization") == "Bearer envtok"
+
+
+TWO = {"s-1": {"path": "/marimo/a.py"}, "s-2": {"filename": "b.py"}}
+
+
+def test_status_refuses_to_guess_between_sessions():
+    code, out, err = run(["status"], FakeServer(sessions=TWO))
+    assert code == 2 and out == ""
+    assert "2 sessions on the server" in err and "s-1  /marimo/a.py" in err and "s-2  b.py" in err
+
+
+def test_status_with_session_id_skips_the_lookup():
+    server = FakeServer(sessions=TWO)
+    code, _, _ = run(["status"], server, pick=("--session", "s-2"))
+    assert code == 0
+    assert [r.full_url.rsplit("/api/", 1)[1] for r in server.requests] == ["kernel/status"]
+    assert server.requests[-1].get_header("Marimo-session-id") == "s-2"
+
+
+@pytest.mark.parametrize("name,sid", [("/marimo/a.py", "s-1"), ("b.py", "s-2")])
+def test_status_with_file_picks_the_matching_session(name, sid):
+    server = FakeServer(sessions=TWO)
+    assert run(["status"], server, pick=("--file", name))[0] == 0
+    assert server.requests[-1].get_header("Marimo-session-id") == sid
+
+
+def test_status_with_unknown_file_lists_sessions():
+    code, _, err = run(["status"], FakeServer(sessions=TWO), pick=("--file", "c.py"))
+    assert code == 2 and "0 sessions matching --file 'c.py'" in err
+
+
+def test_status_with_no_sessions():
+    code, _, err = run(["status"], FakeServer(sessions={}))
+    assert code == 2 and "no active sessions" in err
+
+
+def test_status_rejects_an_unexpected_sessions_shape():
+    code, _, err = run(["status"], FakeServer(sessions=[{"id": "s-1"}]))
+    assert code == 2 and "unexpected /api/sessions response" in err
+
+
+def test_read_needs_no_session():
+    server = FakeServer(sessions=TWO, files={"/w/log": "x\n"})
+    assert run(["read", "/w/log"], server)[0] == 0
+    assert not any("/api/sessions" in r.full_url for r in server.requests)

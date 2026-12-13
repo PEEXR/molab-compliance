@@ -79,7 +79,7 @@ When installed as a plugin, `scripts/pre_exec_guard.py` runs before each `Bash`,
 - **everywhere:**
   - kernel restart/interrupt calls
   - `/marimo/` paths without `MSYS_NO_PATHCONV=1`
-  - secrets in scratchpad calls
+  - secrets in scratchpad calls (`execute-code`, `marimo pair execute`, `POST /api/kernel/scratchpad/run`)
   - detach, tunnel, alternative-UI, keep-alive and timed-exec patterns in the code a scratchpad call sends (inline, heredoc, or a `.py` file named on the command line)
   - CRLF written to shell scripts
   - hardcoded secrets in code

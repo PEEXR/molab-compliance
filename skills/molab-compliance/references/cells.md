@@ -115,4 +115,6 @@ Related behaviour:
 - **`marimo pair execute` results are JSON** (`success`, `outcome`, `stdout`, `stderr`), possibly after log lines:
   parse from the first `{`. Pass code with `--file PATH` (LF endings), not inline.
 - **REST fallback:** `POST /api/kernel/scratchpad/run` with header `Marimo-Session-Id` runs scratchpad code. The same
-  busy-kernel rule applies.
+  busy-kernel rule applies, and the guard checks what it sends like any other scratchpad call.
+- **`/api/sessions` is an object keyed by session id**, each value carrying the notebook's `path` or `filename`. With
+  more than one session, pick the one you mean (`molab_watch.py --session` / `--file`) instead of the first listed.
