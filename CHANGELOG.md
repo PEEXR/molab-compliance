@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Background work (`TOS-DETACH`):** `tmux new -d` / `new-session -d`, `screen -dm`, `systemd-run` (without `--scope`/`--wait`), `at`, `batch`; a `&` at the end of a command that no later `wait` joins (not `a && b`, `2>&1`, `&>`, `|&`, `cmd1 & wait`, or a script that ends with `wait`); a `subprocess.Popen` that is never waited on (`.wait()`, `.communicate()`, `.poll()`, `.returncode`, reading its output and `with` all count; one that is returned, stored or passed on is not judged); `os.fork` / `os.forkpty` / `pty.fork`; `os.P_NOWAIT`; daemon threads and processes (`daemon=True`, `.daemon = True`, a class attribute). The `daemon` rule now reads the syntax tree, so the word in a comment, docstring or message no longer matches. Still not flagged in marimo notebooks, as before.
+- **Exposure (`TOS-TUNNEL`):** `frpc`, `zrok`, `pinggy`, `chisel`, `tailscale funnel|serve|up`, and `.launch(share=True)` (Gradio).
+- **Servers:** `vllm serve`, `python -m vllm.entrypoints...`, `sglang serve` / `sglang.launch_server`, `llama-server`, `llama_cpp.server`, `ollama serve` (also `OLLAMA_HOST=...`, assigned or exported earlier), `text-generation-launcher`, and in Python `socketserver` and `ThreadingHTTPServer`. Bound to `0.0.0.0`, `::`, a public address or a host that is not a literal loopback (vLLM and text-generation-launcher listen on all interfaces by default) they are `TOS-ALT-UI` (CRITICAL).
+- **`TOS-SERVER` (HIGH):** the same model servers bound to loopback only (the default for llama-server, ollama and sglang). The message says it is a grey area. Needed because one rule cannot be both CRITICAL and lower.
+- **`TOS-ABUSE` (CRITICAL):** known miners (xmrig, ethminer, nbminer, t-rex, lolminer, ...), password crackers (hashcat, john with cracking options, `*2john`, ...) and torrent clients (aria2 with `.torrent`, `magnet:` or `--bt-*`, qbittorrent, transmission, rtorrent, ...). Matched as commands, as installs or clones (`pip install`, `apt install`, `git clone`, `docker run`), as Python imports (`libtorrent`, `qbittorrentapi`, `transmission_rpc`) and as `pyproject.toml` or inline-script dependencies; prose, comments and strings do not count, and neither does `john` as a name. Other miners, crackers and P2P tools still need manual review.
+- **New `scripts/gaps.py`** holds these checks. Shell files and the command strings in `subprocess.*` / `os.system` calls are read with `shell.Command` (so findings carry the right line); Python is read with `ast`. A shell script that defines its own function named like a command (`batch`) is not flagged for calling it.
+- **`SKILL.md` workflow A starts with an account check.** Ask whether the person was banned or suspended on molab. If yes, stop: using another account, or someone else's, is likely "circumventing abuse enforcement" (labelled as derived), and the skill points to the 14-day appeal and to asking support. It never suggests a workaround.
+- **"What a clean scan means"** in `SKILL.md`, `references/tos-rules.md` (section 6) and the README: a clean scan means "no known pattern found", not "allowed under the terms", with a list of what the scanner cannot judge.
+
+### Changed
+- **Guard:** in molab projects it also blocks `frpc`, `zrok`, `pinggy`, `chisel`, `tailscale funnel|serve`, detached `tmux`/`screen`, `systemd-run` (without `--scope`/`--wait`), `at`, `batch`, and `TOS-ABUSE` tools. Notebook writes and scratchpad payloads are also checked for `os.fork`, `share=True`, `TOS-ABUSE`, and model servers bound beyond loopback. It deliberately leaves to the auditor: a trailing `&`, a `Popen` with no visible wait (it sees one cell or one edit, not the program), model servers in shell commands, and `tailscale up`, all common in local work.
+- `shell.scan` takes an optional `marks` list with the offset of each item, and `Command` segments carry `.offset`, so line numbers can be reported for shell commands. `scan_source` takes `precise=True` to skip the checks that guess (used by the guard).
+- The audit-rules tables in `SKILL.md` and the README, and the `references/tos-rules.md` mapping for mining, password cracking and torrents, now name the rules instead of "manual review".
+
 ## 1.2.0 - 2026-12-13
 
 ### Added

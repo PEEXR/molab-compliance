@@ -100,6 +100,8 @@ POSITIVES = [
      "while True:\n    run('x = 1')\n    if finished():\n        break\n    time.sleep(60)\n"),
     ("RESUME-NO-BANK", "run_eval.py", "for x in items:\n    evaluate(x)\n"),
     ("RESUME-NO-BANK", "train_run.py", "train()\n"),
+    ("TOS-SERVER", "serve.sh", "llama-server -m model.gguf --port 8080\n"),
+    ("TOS-ABUSE", "mine.sh", "./xmrig -o pool.example:3333\n"),
 ]
 
 NEGATIVES = [
@@ -176,6 +178,8 @@ NEGATIVES = [
     ("RESUME-NO-BANK", "run_sync.py", "fs.put(local, 's3://bucket/out')\n"),
     ("RESUME-NO-BANK", "eval.py", "for x in items:\n    evaluate(x)\n"),
     ("RESUME-NO-BANK", "tools/tests/run_all.py", "for t in TESTS:\n    subprocess.run(t)\n"),
+    ("TOS-SERVER", "a.sh", "ollama pull llama3\n"),
+    ("TOS-ABUSE", "a.sh", "echo john smith\n"),
     ("PATH-RELATIVE", "tests/run_fixture.py", "open('fixture.json')\n"),
 ]
 
