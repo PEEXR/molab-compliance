@@ -6,12 +6,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import gaps  # noqa: E402
 import shell  # noqa: E402
 from audit_project import (  # noqa: E402
     CODE_EXTS,
     DETACH_WORDS,
     DETACH_WRAPPERS,
     KERNEL_RESTART_RE,
+    MESSAGES,
     NOTEBOOK_RE,
     PATHCONV_FIX,
     SECRET_PATTERNS,
@@ -23,7 +25,7 @@ from audit_project import (  # noqa: E402
     scan_source,
 )
 
-NOTEBOOK_TOS_RULES = {"TOS-TUNNEL", "TOS-ALT-UI", "TOS-DETACH", "TOS-KEEPALIVE"}
+NOTEBOOK_TOS_RULES = {"TOS-TUNNEL", "TOS-ALT-UI", "TOS-DETACH", "TOS-KEEPALIVE", "TOS-ABUSE"}
 PAYLOAD_RULES = NOTEBOOK_TOS_RULES | {"KERNEL-TIMED-EXEC", "TOS-SECRET"}
 LOOP_RULES = {"TOS-KEEPALIVE", "KERNEL-TIMED-EXEC"}
 SHELL_TOOLS = ("Bash", "PowerShell", "Monitor")
@@ -67,7 +69,9 @@ PATHCONV_ARG_RE = re.compile(r"^(?:-\w|[\w.-]*=)?/marim[o]/")
 # Text that makes a call worth a second look: when the guard itself fails, or a command is too long to read in full,
 # a call containing it is blocked instead of let through.
 RISKY_RE = re.compile(
-    r"\b(?:%s|pkill|ssh)\b|\bhf_|\bsk-|%s" % ("|".join(TUNNEL_WORDS + DETACH_WORDS), CONTEXT_COMMAND_RE.pattern), re.I
+    r"\b(?:%s|pkill|ssh)\b|\bhf_|\bsk-|%s"
+    % ("|".join(TUNNEL_WORDS + DETACH_WORDS + tuple(re.escape(w) for w in gaps.GUARD_WORDS)), CONTEXT_COMMAND_RE.pattern),
+    re.I,
 )
 
 TUNNEL_MESSAGE = "Tunnels expose molab compute to outside traffic and are bannable."
@@ -95,6 +99,8 @@ def _segment_reasons(segment):
         reasons.append(("TOS-DETACH", DETACH_MESSAGE))
     if segment.word == "pkill" and any(re.fullmatch(r"-[A-Za-z]*f[A-Za-z]*", a) or a == "--full" for a in args):
         reasons.append(("PROC-PKILL-SELF", PKILL_MESSAGE))
+    for rule, _, note in gaps.segment_hits(segment, guard=True):
+        reasons.append((rule, f"{MESSAGES[rule]} {note}".strip()))
     return reasons
 
 
@@ -189,7 +195,7 @@ def check_payload(segment, base):
     reasons = []
     for label, text, secrets in _payload_sources(segment, base):
         only = PAYLOAD_RULES if secrets else PAYLOAD_RULES - {"TOS-SECRET"}
-        for f in scan_source("payload.py", text, only=only, notebook=True):
+        for f in scan_source("payload.py", text, only=only, notebook=True, precise=True):
             reasons.append((f["rule"], f"{f['message']} (scratchpad payload, {label}, line {f['line']})"))
     return reasons
 
@@ -391,7 +397,7 @@ def check_write(tool_name, tool_input):
     if ext in CODE_EXTS:
         reasons += _describe(scan_source(path, text, only={"TOS-SECRET"}))
     if ext == ".py" and (is_notebook(text) or _existing_notebook(path)):
-        reasons += _describe(scan_source(path, text, only=NOTEBOOK_TOS_RULES, notebook=True))
+        reasons += _describe(scan_source(path, text, only=NOTEBOOK_TOS_RULES, notebook=True, precise=True))
     return reasons
 
 

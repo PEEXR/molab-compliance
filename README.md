@@ -5,7 +5,7 @@
 A Claude Code plugin and portable Agent Skill that keeps agent-written code inside marimo **molab**'s Terms of Service and away from the operational traps that kill long-running jobs.
 
 - **Guard:** a `PreToolUse` hook. It blocks bannable or kernel-killing tool calls (tunnels, `nohup`, kernel restarts, `pkill -f`, CRLF shell scripts, hardcoded tokens) *before* they run.
-- **Auditor:** a deterministic scanner for existing repos. It covers 16 rules across TOS, kernel safety, Windows transport and resumability.
+- **Auditor:** a deterministic scanner for existing repos. It covers 18 rules across TOS, kernel safety, Windows transport and resumability. A clean scan means "no known pattern found", not "allowed under the terms" (see below).
 - **Watcher:** `molab_watch.py` reads kernel status and files through the marimo server, never the kernel, so it is safe while a long cell runs.
 - **Skill:** hard rules, pre-flight and audit workflows, and references for the molab TOS, how cells and the scratchpad behave, and field-tested gotchas. It works in Claude Code, Antigravity, OpenCode and Hermes Agent.
 
@@ -113,7 +113,7 @@ Runs before every `Bash`, `PowerShell`, `Monitor`, `Write`, `Edit` and `MultiEdi
 | --- | --- | --- |
 | everywhere | `Bash`, `PowerShell`, `Monitor` | calls to `/api/kernel/restart_session`, `/api/kernel/interrupt` or `/api/kernel/shutdown`; under Git Bash on Windows, a `/marimo/...` argument without `MSYS_NO_PATHCONV=1`; `hf_`/`sk-`/`MARIMO_TOKEN` secrets in `execute-code`, `marimo pair execute` or `/api/kernel/scratchpad/run` calls; detach, tunnel, alternative-UI, keep-alive or timed-exec patterns in the code those calls send (inline, heredoc, a JSON request body, or `.py` files given as arguments, via `$(cat x.py)` or piped from `cat`, which are also checked for secrets) |
 | everywhere | `Write`, `Edit`, `MultiEdit` | CRLF in `.sh`/`.bash`; hardcoded secrets in `.py`/`.sh`/`.bash`; tunnel, alternative-UI, detach or keep-alive patterns written into marimo notebooks |
-| molab projects only | `Bash`, `PowerShell`, `Monitor` | ngrok, cloudflared, localtunnel (`lt`), or `ssh -R` run as a command; `nohup`, `crontab`, `setsid`, `disown`; `pkill -f`/`--full`; unbounded loops (`while true`, `while sleep N`, `until false`, `for ((;;))`, PowerShell `while ($true)`, `python -c`/heredoc `while True`) that sleep and keep a kernel alive or run code in one |
+| molab projects only | `Bash`, `PowerShell`, `Monitor` | ngrok, cloudflared, localtunnel (`lt`), `frpc`, `zrok`, `pinggy`, `chisel`, `tailscale funnel|serve`, or `ssh -R` run as a command; `nohup`, `crontab`, `setsid`, `disown`; detached `tmux new -d`, `screen -dm`, `systemd-run` (without `--scope`/`--wait`), `at`, `batch`; miners, password crackers and torrent clients (`xmrig`, `hashcat`, `aria2c` with a torrent or magnet, `pip install libtorrent`, ...); `pkill -f`/`--full`; unbounded loops (`while true`, `while sleep N`, `until false`, `for ((;;))`, PowerShell `while ($true)`, `python -c`/heredoc `while True`) that sleep and keep a kernel alive or run code in one |
 
 Rules marked "molab projects only" apply when any of these holds. Otherwise those commands pass, so your web apps, bots and servers are left alone.
 
@@ -167,11 +167,13 @@ python ~/.molab-compliance/skills/molab-compliance/scripts/audit_project.py <pat
 
 | Rule | Severity | Detects |
 | --- | --- | --- |
-| `TOS-TUNNEL` | CRITICAL | ngrok, cloudflared, localtunnel, bore.pub, serveo, `ssh` with `-R`/`-L`/`-D` among its options (not in the remote command) |
-| `TOS-DETACH` | CRITICAL | `start_new_session=True`, nohup, setsid, disown, cron/crontab, `daemon=True` in non-notebook Python |
-| `TOS-ALT-UI` | CRITICAL | gradio, streamlit, comfyui, TensorBoard *servers* (`tensorboard --logdir`, `tensorboard.program`, `%tensorboard`; `SummaryWriter` logging is fine), `uvicorn.run`, Flask `app.run(`, `http.server` |
+| `TOS-TUNNEL` | CRITICAL | ngrok, cloudflared, localtunnel, bore.pub, serveo, frpc, zrok, pinggy, chisel, `tailscale funnel`/`serve`/`up`, `.launch(share=True)`, `ssh` with `-R`/`-L`/`-D` among its options (not in the remote command) |
+| `TOS-DETACH` | CRITICAL | `start_new_session=True`, nohup, setsid, disown, cron/crontab, `tmux new -d`, `screen -dm`, `systemd-run` (without `--scope`/`--wait`), `at`, `batch`, a `&` that no later `wait` joins (not `&&`, `2>&1`, `&>`, `cmd1 & wait`), a `subprocess.Popen` never waited on (no `.wait()`, `.communicate()`, `.poll()`, `.returncode`, `with`, or read output; one that is returned, stored or passed on is not judged), `os.fork`, `os.P_NOWAIT`, and `daemon=True` or `.daemon = True` in non-notebook Python |
+| `TOS-ALT-UI` | CRITICAL | gradio, streamlit, comfyui, TensorBoard *servers* (`tensorboard --logdir`, `tensorboard.program`, `%tensorboard`; `SummaryWriter` logging is fine), `uvicorn.run`, Flask `app.run(`, `http.server`, `socketserver`, `ThreadingHTTPServer`; `vllm serve`, `sglang`, `llama-server`, `ollama serve`, `text-generation-launcher` bound to `0.0.0.0`, `::`, a public address or a non-literal host (vLLM and text-generation-launcher default to all interfaces) |
+| `TOS-ABUSE` | CRITICAL | miners (xmrig, ethminer, nbminer, t-rex, lolminer, ...), password crackers (hashcat, john with cracking options, `*2john`), torrent clients (aria2 with `.torrent`/`magnet:`/`--bt-*`, qbittorrent, transmission, rtorrent, libtorrent); as a command, an install or clone (`pip install`, `apt install`, `git clone`, `docker run`), a Python import or a dependency. Prose, comments and strings do not count |
 | `TOS-SECRET` | CRITICAL | `hf_...`, `sk-...`, `MARIMO_TOKEN = "..."` literals (redacted in output) |
 | `TOS-KEEPALIVE` | CRITICAL | unbounded loops that sleep and hit `/api/kernel` or execute cells |
+| `TOS-SERVER` | HIGH | the same model servers bound to loopback only (the default for llama-server, ollama and sglang). A grey area: fine when used from inside the notebook and never exposed, so it is reported lower and says so |
 | `KERNEL-RUNCELL` | HIGH | `ctx.run_cell(` |
 | `KERNEL-RESTART` | HIGH | `/api/kernel/restart_session`, `/api/kernel/interrupt` |
 | `KERNEL-TIMED-EXEC` | HIGH | `while true` loops that sleep and run code in a kernel (`execute-code`, `marimo pair execute`, `ExecuteCellsCommand`, `run_cell`, `/api/kernel/run`, `/execute` or `/scratchpad/run`), directly, through a function defined in the same file, or through a shell variable holding such a command, even when the loop can exit. Status and file-API calls that only send a token are not flagged |
@@ -183,6 +185,12 @@ python ~/.molab-compliance/skills/molab-compliance/scripts/audit_project.py <pat
 | `PATH-RELATIVE` | MEDIUM | `open("relative/path")` in `run_*.py`, `*_run.py`, `*runner*.py`, `stage*.py`, `*_stage.py` |
 | `GIT-UNPINNED` | MEDIUM | `git clone` with no later `checkout`/`reset --hard` of a 7-40 char SHA, a `$VAR`/`{var}`, or a name like `COMMIT_SHA`/`pinned_rev` |
 | `RESUME-NO-BANK` | MEDIUM | `run_*.py` / `*_run.py` with no HfApi, create_commit, upload_*, s3, gcs, fsspec or rsync (test files are ignored) |
+
+Shell files and the command strings in Python calls (`subprocess.*`, `os.system`) are read the way the shell reads them, and Python with its syntax tree, so a rule word in a comment, a docstring, a message or a variable name (`batch`, `john`) does not match. Add a function named `batch` or `at` to a shell script and calls to it are skipped.
+
+#### What a clean scan means
+
+A clean scan means "no known pattern found". It does **not** mean the notebook is allowed under molab's terms. The scanner cannot judge what a notebook is for (file hosting, reselling compute or AI endpoints, denial-of-service tools, deepfakes), who is running it (a banned account, a restricted region), commands built at run time or started by other files, packages or tools (`systemctl`, `docker run -d`, `daemonize`, a `Popen` handed to another function), servers started by libraries, miners, crackers or torrent clients under other names, or whether a loopback model server is really only used from inside the notebook. See `references/tos-rules.md`, section 6.
 
 Scans `.py .sh .bash .json .yml .yaml .toml` and skips `.git node_modules .venv __pycache__ dist build`. Full-line comments are ignored by every rule except `TOS-SECRET` and `WIN-NONASCII`. A clone or log message such as `raise RuntimeError("git clone failed")` doesn't count as a clone. Tests often assert on the very strings the rules look for, so consider `--exclude tests`. To suppress a false positive, put `# molab-ok: RULE_ID` on the same line. `TOS-*` rules ignore suppressions unless you pass `--allow-tos-suppress`.
 
@@ -204,3 +212,7 @@ claude plugin validate .
 ```
 
 CI runs on Ubuntu, macOS and Windows. It runs the tests, a strict self-audit, both installers, the published one-liners, and dependency installation in bare Debian, Ubuntu, Fedora and Arch containers. The scanner's regexes write keywords as one-character classes (e.g. `ngro[k]`) so its own source audits clean.
+
+### What the guard leaves to the auditor
+
+The guard sees one command, edit or scratchpad payload, not the whole program, so it blocks only forms a local developer almost never runs in a molab project: tunnel programs, `tailscale funnel`/`serve` (not `tailscale up`), detached `tmux`/`screen`/`systemd-run`/`at`/`batch`, and mining, cracking and torrent tools. It leaves out a trailing `&`, a `Popen` with no visible wait, and model servers (`vllm serve`, `ollama serve`, `llama-server`), which are common in local work. In notebook writes and scratchpad payloads it also blocks `os.fork`, `share=True` and abuse imports, and model servers bound beyond loopback; a daemon thread in a payload is still allowed.

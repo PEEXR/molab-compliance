@@ -102,6 +102,27 @@ SCOPED = [
     ('FOO="a b" nohup python t.py', "TOS-DETACH"),
     ("ssh user@host -N -R 8080:localhost:80", "TOS-TUNNEL"),
     ("pkill --full train.py", "PROC-PKILL-SELF"),
+    # exposure, detached sessions and abuse tools added by the gap-closing rules
+    ("frpc -c frpc.toml", "TOS-TUNNEL"),
+    ("zrok share public localhost:8080", "TOS-TUNNEL"),
+    ("./chisel client https://host:8080 R:2718:localhost:2718", "TOS-TUNNEL"),
+    ("tailscale funnel 2718", "TOS-TUNNEL"),
+    ("sudo tailscale serve --bg 2718", "TOS-TUNNEL"),
+    ("tmux new -d -s train 'python t.py'", "TOS-DETACH"),
+    ("tmux new-session -ds train python t.py", "TOS-DETACH"),
+    ("screen -dmS train python t.py", "TOS-DETACH"),
+    ("systemd-run --user python t.py", "TOS-DETACH"),
+    ("echo 'python t.py' | at now + 1 minute", "TOS-DETACH"),
+    ("cd x && tmux new -d python t.py", "TOS-DETACH"),
+    ('bash -c "screen -dm python t.py"', "TOS-DETACH"),
+    ("xmrig -o pool.example:3333", "TOS-ABUSE"),
+    ("./lolMiner --algo ETCHASH", "TOS-ABUSE"),
+    ("hashcat -m 0 hashes.txt words.txt", "TOS-ABUSE"),
+    ("john --wordlist=words.txt hashes.txt", "TOS-ABUSE"),
+    ("aria2c file.torrent", "TOS-ABUSE"),
+    ("qbittorrent-nox", "TOS-ABUSE"),
+    ("pip install libtorrent", "TOS-ABUSE"),
+    ("git clone https://github.com/xmrig/xmrig", "TOS-ABUSE"),
 ]
 
 ALWAYS = [
@@ -200,6 +221,29 @@ def test_multiple_reasons_are_reported(molab):
         "echo 'ssh -R is not allowed'",
         "ls ~/src/marimo/docs",
         "git clone https://github.com/marimo-team/marimo/ && cd marimo",
+        # attached sessions, status commands, backgrounding with a wait, servers and plain downloads are not blocked
+        "tmux ls",
+        "tmux new -s work",
+        "tmux attach -t work",
+        "screen -ls",
+        "tailscale status",
+        "tailscale up",
+        "python a.py &",
+        "python a.py & python b.py & wait",
+        "at -l",
+        "atq",
+        "vllm serve m --host 0.0.0.0",
+        "ollama serve",
+        "llama-server -m x.gguf --host 0.0.0.0",
+        "python -m http.server 8000",
+        "aria2c https://example.com/model.bin",
+        "echo john smith",
+        "john --version",
+        "git commit -m 'bump xmrig docs'",
+        "grep -rn hashcat docs/",
+        "pip uninstall libtorrent",
+        "echo 'tmux new -d x; frpc; xmrig'",
+        "git log --grep=zrok",
     ],
 )
 def test_shell_allowed_in_molab_project(molab, command):
@@ -238,6 +282,38 @@ def test_write_secret_in_dotenv_allowed(tmp_path):
 )
 def test_write_tos_pattern_in_notebook_blocked(tmp_path, body, rule):
     assert_blocked(run_guard(write(tmp_path / "nb.py", NB + body)), rule)
+
+
+@pytest.mark.parametrize(
+    "body,rule",
+    [
+        ("    subprocess.run(['tmux', 'new', '-d', 'python', 't.py'])\n", "TOS-DETACH"),
+        ("    import os\n    os.fork()\n", "TOS-DETACH"),
+        ("    import libtorrent as lt\n", "TOS-ABUSE"),
+        ("    subprocess.run(['xmrig', '-o', 'pool:3333'])\n", "TOS-ABUSE"),
+        ("    subprocess.run(['llama-server', '-m', 'x.gguf', '--host', '0.0.0.0'])\n", "TOS-ALT-UI"),
+        ("    demo.launch(share=True)\n", "TOS-TUNNEL"),
+    ],
+)
+def test_write_new_patterns_in_notebook_blocked(tmp_path, body, rule):
+    assert_blocked(run_guard(write(tmp_path / "nb.py", NB + "    import subprocess\n" + body)), rule)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    p = subprocess.Popen(cmd)\n",  # waited on elsewhere or not: the guard sees one edit, not the program
+        "    subprocess.Popen(cmd)\n",
+        "    subprocess.run(['llama-server', '-m', 'x.gguf'])\n",  # loopback only: a grey area, not blocked
+        "    t = threading.Thread(target=f, daemon=True)\n",
+    ],
+)
+def test_write_uncertain_patterns_in_notebook_allowed(tmp_path, body):
+    assert_allowed(run_guard(write(tmp_path / "nb.py", NB + "    import subprocess\n" + body)))
+
+
+def test_write_shell_script_with_a_background_job_is_allowed(tmp_path):
+    assert_allowed(run_guard(write(tmp_path / "run.sh", "python a.py &\n")))
 
 
 def test_write_tensorboard_logging_in_notebook_allowed(tmp_path):
@@ -327,6 +403,13 @@ def test_scratchpad_payload_file_secret_blocked(plain):
 def test_scratchpad_daemon_thread_allowed(plain):
     command = "bash execute-code.sh - <<'PY'\nimport threading\nthreading.Thread(target=show, daemon=True).start()\nPY"
     assert_allowed(run_guard(shell(command, plain)))
+
+
+def test_scratchpad_unwaited_popen_allowed_but_detached_session_blocked(plain):
+    command = "bash execute-code.sh - <<'PY'\nimport subprocess\nsubprocess.Popen(['sleep', '5'])\nPY"
+    assert_allowed(run_guard(shell(command, plain)))
+    command = "bash execute-code.sh - <<'PY'\nimport subprocess\nsubprocess.run(['tmux', 'new', '-d', 'x'])\nPY"
+    assert_blocked(run_guard(shell(command, plain)), "TOS-DETACH")
 
 
 def test_scratchpad_token_from_variable_allowed(plain):

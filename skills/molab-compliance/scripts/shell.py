@@ -40,26 +40,34 @@ def _blank_span(blank, start, end, fill=" "):
             blank[k] = fill
 
 
-def scan(text):
+def scan(text, marks=None):
     """Returns (items, heredocs, blank). items are ("word", text), ("op", operator) and ("heredoc", index) in order;
-    heredocs holds the bodies; blank is the text with quoted strings and comments made spaces (same length)."""
+    heredocs holds the bodies; blank is the text with quoted strings and comments made spaces (same length).
+    If `marks` is a list, it gets the offset in `text` where each item starts (parallel to items)."""
     blank = list(text)
     items, heredocs, pending = [], [], []
-    word, in_word = [], False
+    word, in_word, start = [], False, 0
     i, n = 0, len(text)
+
+    def add(item, offset):
+        items.append(item)
+        if marks is not None:
+            marks.append(offset)
 
     def end_word():
         nonlocal word, in_word
         if in_word:
-            items.append(("word", "".join(word)))
+            add(("word", "".join(word)), start)
         word, in_word = [], False
 
     def op(value, size):
         end_word()
-        items.append(("op", value))
+        add(("op", value), i)
         return i + size
 
     while i < n:
+        if not in_word:
+            start = i
         match = SPECIAL_RE.search(text, i)
         j = match.start() if match else n
         if j > i:
@@ -115,12 +123,12 @@ def scan(text):
             i = end
         elif c == "<" and text.startswith("<<<", i):
             end_word()
-            items.append(("word", "<<<"))
+            add(("word", "<<<"), i)
             i += 3
         elif c == "<" and HEREDOC_RE.match(text, i):
             heredoc = HEREDOC_RE.match(text, i)
             end_word()
-            items.append(("heredoc", len(heredocs) + len(pending)))
+            add(("heredoc", len(heredocs) + len(pending)), i)
             pending.append(heredoc.group(2))
             i = heredoc.end()
         elif c in "<>":  # a redirection is part of the word: `2>&1`, `>&2`
@@ -177,6 +185,7 @@ class Segment:
     def __init__(self, tokens, heredocs, piped_from=None, wrappers=WRAPPERS):
         self.tokens = tokens
         self.heredocs = heredocs
+        self.offset = 0  # where the command starts in the text it was read from (set by Command)
         self.piped_from = piped_from  # the segment whose output is this one's stdin (`cat x.py | ...`)
         self.wrappers = []
         i = 0
@@ -239,23 +248,30 @@ class Command:
     `python -c` or `python <<EOF`."""
 
     def __init__(self, text, wrappers=WRAPPERS, depth=0):
-        items, heredocs, _ = scan(text)
+        marks = []
+        items, heredocs, _ = scan(text, marks)
+        marks.append(len(text))
         self.text = text
         self.segments, self.nested, self.python = [], [], []
-        tokens, docs, separator, previous = [], [], None, None
-        for kind, value in [*items, ("op", None)]:
+        tokens, docs, separator, previous, first = [], [], None, None, 0
+        for index, (kind, value) in enumerate([*items, ("op", None)]):
             if kind == "word":
+                if not tokens:
+                    first = marks[index]
                 tokens.append(value)
             elif kind == "heredoc":
                 docs.append(heredocs[value])
             else:
                 if tokens:
                     segment = Segment(tokens, docs, previous if separator == "|" else None, wrappers)
+                    segment.offset = first
                     self.segments.append(segment)
                     self.python += _python_code(segment)
                     if depth < MAX_DEPTH:
                         for inner_text in _nested_commands(segment):
                             inner = Command(inner_text, wrappers, depth + 1)
+                            for nested_segment in inner.segments:
+                                nested_segment.offset = first  # inner offsets are into the inner text
                             self.nested.append(inner)
                             self.segments += inner.segments
                     previous = segment

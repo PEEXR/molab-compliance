@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import gaps  # noqa: E402
 import shell  # noqa: E402
 
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM")
@@ -96,6 +97,8 @@ MESSAGES = {
     "TOS-TUNNEL": "Tunnel, proxy or port forward exposes molab compute to outside traffic (bannable).",
     "TOS-DETACH": "Detached/background process or scheduler; molab work must run in a visible foreground cell.",
     "TOS-ALT-UI": "Alternative UI or web server bypasses the marimo editor (termination or ban).",
+    "TOS-SERVER": "Model server on loopback: a grey area. Use it only from inside the notebook, never expose it, and stop it with the job.",
+    "TOS-ABUSE": "Mining, torrent/peer-to-peer or password-cracking tool: abuse categories that get an account banned.",
     "TOS-SECRET": "Hardcoded credential; use molab's Secrets panel (.env) or scratchpad os.environ.",
     "TOS-KEEPALIVE": "Unbounded sleep loop poking the kernel acts as an automated keep-alive (circumventing enforcement).",
     "KERNEL-TIMED-EXEC": "Timed loop runs code in a marimo kernel; periodic automated execution is non-interactive use. Watch files through the server file API instead.",
@@ -207,10 +210,6 @@ def _py(src):
     return src.ext == ".py"
 
 
-def _standalone_py(src):
-    return src.ext == ".py" and not src.notebook
-
-
 def _uses_flask(src):
     """A Flask app, not a file that mentions the word: every marimo notebook ends with app.run()."""
     if re.search(r"\bapp\s*=\s*(?:marimo|mo)\.App\(", src.text):
@@ -232,7 +231,6 @@ LINE_RULES = (
         re.compile(r"start_new_session\s*=\s*True"),
         re.compile(r"\b(?:%s|cro[n])\b" % "|".join(DETACH_WORDS)),
     )),
-    ("TOS-DETACH", "CRITICAL", _standalone_py, (re.compile(r"\bdaemon\s*=\s*True"),)),
     ("TOS-ALT-UI", "CRITICAL", _any, (
         re.compile(r"\b(?:gradi[o]|streamli[t]|comfyu[i])\b", re.I),
         re.compile(r"\btensorboar[d](?:\s+--\w+|\.program\b|\.main\b)|\bfrom\s+tensorboar[d]\s+import\s+program\b|%tensorboar[d]\b"),
@@ -511,6 +509,9 @@ def check_relative_paths(src):
     ]
 
 
+# Read structurally (shell commands and the Python syntax tree) by gaps.py; they return (rule, severity, line, note).
+GAP_RULES = gaps.GAP_RULES
+
 FILE_CHECKS = (
     (check_crlf, {"WIN-CRLF"}),
     (check_pathconv, {"WIN-PATHCONV"}),
@@ -543,7 +544,9 @@ def _line_hits(src, rule, severity, patterns):
     ]
 
 
-def scan_source(name, text, allow_tos_suppress=False, only=None, notebook=None):
+def scan_source(name, text, allow_tos_suppress=False, only=None, notebook=None, precise=False):
+    """precise=True leaves out the checks that guess (a `&` with no `wait`, a Popen never waited on), for callers that
+    see only part of a program."""
     src = Source(name, text, notebook)
     hits = []
     for rule, severity, scope, patterns in LINE_RULES:
@@ -553,8 +556,11 @@ def scan_source(name, text, allow_tos_suppress=False, only=None, notebook=None):
     for check, check_rules in FILE_CHECKS:
         if not only or check_rules & set(only):
             hits.extend(check(src))
+    if not only or GAP_RULES & set(only):
+        hits.extend(gaps.check(src, precise))
     findings, seen = [], set()
-    for rule, severity, lineno in sorted(hits, key=lambda h: (SEVERITIES.index(h[1]), h[2], h[0])):
+    for hit in sorted(hits, key=lambda h: (SEVERITIES.index(h[1]), h[2], h[0], h[3:])):
+        rule, severity, lineno, *note = hit
         if (only and rule not in only) or (rule, lineno) in seen:
             continue
         seen.add((rule, lineno))
@@ -566,7 +572,7 @@ def scan_source(name, text, allow_tos_suppress=False, only=None, notebook=None):
             "severity": severity,
             "path": name,
             "line": lineno,
-            "message": MESSAGES[rule],
+            "message": " ".join([MESSAGES[rule], *note]).strip(),
             "snippet": redact(line.strip())[:160],
         })
     return findings
